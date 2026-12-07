@@ -1,4 +1,4 @@
-FROM alpine:3.24
+FROM alpine:3.25
 
 # PKG_REFRESH changes on every workflow run (release.yml / trivy.yml pass the
 # run id), so the GHA layer cache can never replay a stale package upgrade:
