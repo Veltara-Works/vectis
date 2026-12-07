@@ -11,7 +11,7 @@ RUN CGO_ENABLED=0 go build -tags netgo,osusergo \
     -ldflags="-s -w -X github.com/Veltara-Works/vectis/internal/version.Version=${VERSION}" \
     -o /orchestrator ./cmd/orchestrator/
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 # PKG_REFRESH changes on every workflow run (release.yml / trivy.yml pass the
 # run id), so the GHA layer cache can never replay a stale package upgrade:
