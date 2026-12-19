@@ -1,5 +1,15 @@
 FROM alpine:3.24
 
+# Service users at FIXED IDs, created before any package installs: the ids every
+# image up to v0.1.68-rc1 shipped. Left to the packages, the ids depend on install
+# order (busybox 1.37.0-r35 added a klogd system user during `apk upgrade` and
+# shifted rspamd and unbound by one; v0.1.68-rc2 canary, 2026-12-19). The package
+# scripts keep users that already exist.
+RUN addgroup -S -g 101 rspamd \
+ && addgroup -S -g 102 unbound \
+ && adduser -S -D -H -u 100 -G rspamd -h /var/lib/rspamd -s /sbin/nologin -g rspamd rspamd \
+ && adduser -S -D -H -u 101 -G unbound -h /etc/unbound -s /sbin/nologin -g "Unbound user" unbound
+
 # PKG_REFRESH changes on every workflow run (release.yml / trivy.yml pass the
 # run id), so the GHA layer cache can never replay a stale package upgrade:
 # this layer and the ones after it rebuild; earlier build stages stay cached.
@@ -13,6 +23,10 @@ RUN echo "package refresh: ${PKG_REFRESH}" && apk upgrade --no-cache && apk add 
     ca-certificates \
     curl \
     unbound
+
+# Fail the build if a package moved a service user off its fixed id.
+RUN test "$(id -u rspamd):$(id -g rspamd):$(id -u unbound):$(id -g unbound)" = "100:101:101:102" \
+ || { echo "service user ids drifted:"; grep -E '^(postfix|postdrop|dovecot|dovenull|rspamd|unbound|clamav|klogd):' /etc/passwd /etc/group; exit 1; }
 
 # Config will be bind-mounted from generated configs
 VOLUME ["/etc/rspamd/local.d", "/var/vectis/dkim"]
