@@ -36,8 +36,10 @@ section for the analysis.
 > (six stdlib advisories: GO-2026-6088/6089/6090/6091/6218/5972), to **Go 1.26.9** on
 > **2026-10-09** (three `net/http` advisories: GO-2026-6617/6613/6612), to **Go 1.26.10**
 > on **2026-10-23** (`crypto/x509` intermediate denylist: GO-2026-6809), to **Go 1.27.3** on
-> **2026-11-01** (#326), then to **Go 1.27.4** on **2026-11-14** (`net/http`
-> `MaxBytesReader` header race: GO-2026-6859). **The closure is
+> **2026-11-01** (#326), to **Go 1.27.4** on **2026-11-14** (`net/http`
+> `MaxBytesReader` header race: GO-2026-6859), then to **Go 1.27.5** on **2026-12-19**
+> (six `net/http`, `mime/multipart` and `encoding/json` advisories:
+> GO-2026-7037/7038/7039/7049/7051/7052). **The closure is
 > unchanged** — a toolchain patch bump moves the standard library, which carries no
 > row here, and no module dependency changed; `go.mod`/`go.sum` are untouched apart
 > from the `go` directive. Reproduction instructions below updated to match.
@@ -101,6 +103,16 @@ section for the analysis.
 > `web/package-lock.json`: only that version changes (`@remix-run/route-pattern`
 > stays v0.22.1), 6 packages, all MIT. Category 1 unchanged (no Go change).
 
+> **Full regeneration 2026-12-19** for the v0.1.68-rc2 security batch (Go 1.27.5 SDK
+> GOROOT, `go-licenses` over `./...`, still 40 packages): `go-oidc` → v3.22.0,
+> `go-jose` ×2 rows → v4.1.8, `x/crypto` → v0.61.0, `x/sys` → v0.51.0, `x/text` →
+> v0.45.0. No module added or dropped, licenses unchanged. Category 2 recomputed
+> from `web/package-lock.json`: `react-router` → v8.5.3 (the row had also missed
+> v8.5.2 from #366), `@remix-run/route-pattern` stays v0.22.1, 6 packages, all MIT.
+> Category 3 corrected: `roundcube/roundcubemail` → 1.7.6-apache (security release;
+> the row had stayed at 1.7.1 through earlier bumps) and the builder image →
+> `golang:1.27-alpine` (moved in #326).
+
 ---
 
 ## 1. Go modules (compiled into the binaries)
@@ -119,13 +131,13 @@ fork) and are listed separately to reflect that.
 | `github.com/beorn7/perks/quantile` | v1.0.1 | MIT |
 | `github.com/boombuler/barcode` | 6c824513bacc | MIT |
 | `github.com/cespare/xxhash/v2` | v2.3.0 | MIT |
-| `github.com/coreos/go-oidc/v3/oidc` | v3.21.0 | Apache-2.0 |
+| `github.com/coreos/go-oidc/v3/oidc` | v3.22.0 | Apache-2.0 |
 | `github.com/crewjam/saml` | v0.5.2 | BSD-2-Clause |
 | `github.com/emersion/go-imap` | v1.2.1 | MIT |
 | `github.com/emersion/go-sasl` | b788ff22d5a6 | MIT |
 | `github.com/go-chi/chi/v5` | v5.5.0 | MIT |
-| `github.com/go-jose/go-jose/v4` | v4.1.7 | Apache-2.0 |
-| `github.com/go-jose/go-jose/v4/json` | v4.1.7 | BSD-3-Clause |
+| `github.com/go-jose/go-jose/v4` | v4.1.8 | Apache-2.0 |
+| `github.com/go-jose/go-jose/v4/json` | v4.1.8 | BSD-3-Clause |
 | `github.com/golang-jwt/jwt/v5` | v5.3.1 | MIT |
 | `github.com/golang-migrate/migrate/v4` | v4.20.1 | MIT |
 | `github.com/google/uuid` | v1.6.0 | BSD-3-Clause |
@@ -148,11 +160,11 @@ fork) and are listed separately to reflect that.
 | `github.com/spf13/cobra` | v1.10.2 | Apache-2.0 |
 | `github.com/spf13/pflag` | v1.0.9 | BSD-3-Clause |
 | `github.com/valkey-io/valkey-go` | v1.0.80 | Apache-2.0 |
-| `golang.org/x/crypto` | v0.59.0 | BSD-3-Clause |
+| `golang.org/x/crypto` | v0.61.0 | BSD-3-Clause |
 | `golang.org/x/oauth2` | v0.38.0 | BSD-3-Clause |
 | `golang.org/x/sync/semaphore` | v0.25.0 | BSD-3-Clause |
-| `golang.org/x/sys` | v0.50.0 | BSD-3-Clause |
-| `golang.org/x/text` | v0.44.0 | BSD-3-Clause |
+| `golang.org/x/sys` | v0.51.0 | BSD-3-Clause |
+| `golang.org/x/text` | v0.45.0 | BSD-3-Clause |
 | `google.golang.org/protobuf` | v1.36.12 | BSD-3-Clause |
 | `gopkg.in/yaml.v3` | v3.0.1 | MIT |
 
@@ -175,7 +187,7 @@ distributed and are out of scope.
 | `react` | 19.3.1 | MIT |
 | `react-dom` | 19.3.1 | MIT |
 | `scheduler` | 0.28.0 | MIT |
-| `react-router` | 8.5.1 | MIT |
+| `react-router` | 8.5.3 | MIT |
 | `@remix-run/route-pattern` | 0.22.1 | MIT |
 | `cookie-es` | 3.1.1 | MIT |
 
@@ -196,11 +208,11 @@ the upstream copyleft program's source.
 |---|---|---|---|
 | `alpine:3.24` | MIT (Alpine), **GPL-2.0-only** (BusyBox), MIT (musl libc) | Runtime base for most Vectis images | We redistribute derived images; BusyBox/musl sources are provided by Alpine upstream. |
 | `nginx:alpine` | BSD-2-Clause | Static asset server (admin UI) | |
-| `roundcube/roundcubemail:1.7.1-apache` | **GPL-3.0-or-later** | Webmail | Used unmodified; only skin/config supplied. Roundcube's plugin/skin exception explicitly excludes such add-ons from copyleft. |
+| `roundcube/roundcubemail:1.7.6-apache` | **GPL-3.0-or-later** | Webmail | Used unmodified; only skin/config supplied. Roundcube's plugin/skin exception explicitly excludes such add-ons from copyleft. |
 | `traefik:v3.3` | MIT | Reverse proxy / TLS | |
 | `postgres:17-alpine` | PostgreSQL License (permissive, BSD-style) | Database | |
 | `valkey/valkey:8-alpine` | BSD-3-Clause | Cache / key-value store | |
-| `golang:1.26-alpine` | BSD-3-Clause (Go) | **Build-time only** (multi-stage builder) | Discarded; not shipped in final images. |
+| `golang:1.27-alpine` | BSD-3-Clause (Go) | **Build-time only** (multi-stage builder) | Discarded; not shipped in final images. |
 | `node:24` / `node:24-alpine` | MIT (Node.js) | **Build-time only** (admin UI builder) | Discarded; not shipped in final images. |
 
 ### Optional profiles (not in the default `small` runtime profile)
@@ -248,9 +260,9 @@ or a compose template.
 # go-licenses v1.6.0 needs a real SDK GOROOT (not the toolchain-cache GOROOT
 # that GOTOOLCHAIN=auto produces), or it fails to resolve the standard library.
 go install github.com/google/go-licenses@latest
-go install golang.org/dl/go1.27.4@latest && go1.27.4 download   # -> ~/sdk/go1.27.4
+go install golang.org/dl/go1.27.5@latest && go1.27.5 download   # -> ~/sdk/go1.27.5
 
-GOROOT="$HOME/sdk/go1.27.4" PATH="$HOME/sdk/go1.27.4/bin:$(go env GOPATH)/bin:$PATH" \
+GOROOT="$HOME/sdk/go1.27.5" PATH="$HOME/sdk/go1.27.5/bin:$(go env GOPATH)/bin:$PATH" \
   GOTOOLCHAIN=local \
   go-licenses csv ./... --ignore github.com/Veltara-Works/vectis
 ```

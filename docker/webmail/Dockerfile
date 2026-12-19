@@ -1,7 +1,7 @@
 # Pinned to an exact upstream version (P2-M5) — `:latest-apache` would let a
 # Roundcube release silently change the webmail on the next image rebuild.
 # Bump deliberately after testing the new version's skin/config compatibility.
-FROM roundcube/roundcubemail:1.7.5-apache
+FROM roundcube/roundcubemail:1.7.6-apache
 
 # Security patch layer. The pinned upstream base lags the Debian 13 security
 # archive (e.g. ImageMagick CVE-2026-56367, Brotli CVE-2026-111497, Apache
