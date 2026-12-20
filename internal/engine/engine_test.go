@@ -694,6 +694,47 @@ func TestSpamLists_AllowNearMissLogsEmailScope(t *testing.T) {
 	}
 }
 
+// rspamd 4's aliases module rewrites the sender (Gmail dots, +tag,
+// googlemail) before the spam-list rules run, so the four lists must be loaded
+// through the canonicalising callback, not as plain `set` maps that only hold
+// the raw pattern (#403). The Lua behaviour itself was checked against
+// rspamd 4.0.1's lua_aliases; this guards the wiring.
+func TestSpamLists_CanonicalMatchWiring(t *testing.T) {
+	files, err := Generate(testData())
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	var lua string
+	for _, f := range files {
+		if f.RelPath == "rspamd/rspamd.local.lua" {
+			lua = string(f.Content)
+			break
+		}
+	}
+	if lua == "" {
+		t.Fatal("rspamd.local.lua not generated")
+	}
+	for _, want := range []string{
+		"pcall(require, 'lua_aliases')",
+		"lua_aliases.apply_service_rules",
+		"add_spam_list_map('block_email',  'block_email.map',  'email',",
+		"add_spam_list_map('block_domain', 'block_domain.map', 'domain',",
+		"add_spam_list_map('allow_email',  'allow_email.map',  'email',",
+		"add_spam_list_map('allow_domain', 'allow_domain.map', 'domain',",
+		"type = 'callback'",
+	} {
+		if !strings.Contains(lua, want) {
+			t.Errorf("rspamd.local.lua missing %q", want)
+		}
+	}
+	for _, m := range []string{"block_email.map", "block_domain.map", "allow_email.map", "allow_domain.map"} {
+		if strings.Contains(lua, "url = '/etc/rspamd/local.d/maps/"+m+"',  type = 'set'") ||
+			strings.Contains(lua, "url = '/etc/rspamd/local.d/maps/"+m+"', type = 'set'") {
+			t.Errorf("%s is still loaded as a plain set map (raw patterns only, #403)", m)
+		}
+	}
+}
+
 // TestAdvancedSpamCompose_APIBindMount locks in the api → host bind mount
 // for /var/vectis/generated/rspamd. Without this, regenerateRspamdSpamConfig
 // writes the spam maps to the api container's overlay filesystem; rspamd

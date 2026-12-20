@@ -118,3 +118,17 @@ describe('SpamListsPage — rejected by DMARC (#265 follow-up)', () => {
     await waitFor(() => expect(screen.getByText('No mail to this domain was rejected by DMARC in the last 7 days.')).toBeInTheDocument())
   })
 })
+
+describe('SpamListsPage — canonical match (#403)', () => {
+  it('shows the address an entry really matches when the filter rewrites it', async () => {
+    mockApi.listSpamListEntries.mockResolvedValue([
+      { id: 'e3', domain_id: 'd1', kind: 'block', scope: 'email', pattern: 'first.last@gmail.com', matches_as: 'firstlast@gmail.com', created_at: '2026-12-20T00:00:00Z' },
+      { id: 'e4', domain_id: 'd1', kind: 'block', scope: 'email', pattern: 'plain@example.net', created_at: '2026-12-20T00:00:00Z' },
+    ])
+    renderPage()
+    await waitFor(() => expect(screen.getByText('first.last@gmail.com')).toBeInTheDocument())
+    expect(screen.getByText('matches as firstlast@gmail.com')).toBeInTheDocument()
+    expect(screen.getByText('plain@example.net')).toBeInTheDocument()
+    expect(screen.getAllByText(/^matches as /)).toHaveLength(1)
+  })
+})

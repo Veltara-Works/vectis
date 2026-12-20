@@ -19,19 +19,85 @@
 
 local rspamd_logger = require "rspamd_logger"
 
+-- CANONICAL MATCHING (#403). rspamd 4's `aliases` module (on by default) runs
+-- as a top-priority prefilter and rewrites the envelope and MIME From IN PLACE
+-- before any rule here sees them: Gmail dots removed, "+tag" stripped from any
+-- address, googlemail.com -> gmail.com. A list entry stored as typed
+-- ("first.last@gmail.com", "user+news@example.com") could therefore never
+-- match. Each entry is stored under its raw key AND its canonical key, using
+-- rspamd's own lua_aliases.apply_service_rules, so the two sides can't drift
+-- on an rspamd upgrade. With the aliases module off, the raw key still
+-- matches; the canonical key only ever names the same mailbox (Gmail) or the
+-- untagged address the module would have produced.
+local lua_aliases_ok, lua_aliases = pcall(require, 'lua_aliases')
+if not lua_aliases_ok or type(lua_aliases) ~= 'table' or type(lua_aliases.apply_service_rules) ~= 'function' then
+  lua_aliases = nil
+end
+
+-- canonical_address("First.Last+x@googlemail.com") -> "firstlast@gmail.com";
+-- returns nil when rspamd would not rewrite it (or the library is absent).
+local function canonical_address(addr)
+  if not lua_aliases then return nil end
+  local user, domain = string.match(addr, '^(.+)@([^@]+)$')
+  if not user then return nil end
+  local ok, nu, _, nd = pcall(lua_aliases.apply_service_rules, { user = user, domain = domain, addr = addr })
+  if not ok or (not nu and not nd) then return nil end
+  local c = (nu or user) .. '@' .. (nd or domain)
+  if c == addr then return nil end
+  return c
+end
+
+-- canonical_domain("googlemail.com") -> "gmail.com"; nil when unchanged.
+local function canonical_domain(domain)
+  local c = canonical_address('x@' .. domain)
+  if not c then return nil end
+  local d = string.match(c, '@([^@]+)$')
+  if d == domain then return nil end
+  return d
+end
+
+-- Map lines: "<recipient-domain>:<sender address or domain>".
+local function spam_list_parser(scope)
+  return function(data)
+    local t = {}
+    for line in string.gmatch(tostring(data or ''), '[^\r\n]+') do
+      line = string.gsub(line, '#.*$', '')
+      local key = string.match(line, '^%s*(%S+)%s*$')
+      if key then
+        key = string.lower(key)
+        t[key] = true
+        local rd, ident = string.match(key, '^([^:]+):(.+)$')
+        if rd then
+          local c = (scope == 'email') and canonical_address(ident) or canonical_domain(ident)
+          if c then t[rd .. ':' .. c] = true end
+        end
+      end
+    end
+    return t
+  end
+end
+
 local maps = {}
-maps.block_email  = rspamd_config:add_map{ url = '/etc/rspamd/local.d/maps/block_email.map',  type = 'set', description = 'Vectis per-domain block list (email scope)' }
-maps.block_domain = rspamd_config:add_map{ url = '/etc/rspamd/local.d/maps/block_domain.map', type = 'set', description = 'Vectis per-domain block list (sender domain scope)' }
-maps.allow_email  = rspamd_config:add_map{ url = '/etc/rspamd/local.d/maps/allow_email.map',  type = 'set', description = 'Vectis per-domain allow list (email scope)' }
-maps.allow_domain = rspamd_config:add_map{ url = '/etc/rspamd/local.d/maps/allow_domain.map', type = 'set', description = 'Vectis per-domain allow list (sender domain scope)' }
+local function add_spam_list_map(name, file, scope, description)
+  local parse = spam_list_parser(scope)
+  maps[name] = {}
+  rspamd_config:add_map{
+    url = '/etc/rspamd/local.d/maps/' .. file,
+    type = 'callback',
+    description = description,
+    callback = function(data) maps[name] = parse(data) end,
+  }
+end
+add_spam_list_map('block_email',  'block_email.map',  'email',  'Vectis per-domain block list (email scope)')
+add_spam_list_map('block_domain', 'block_domain.map', 'domain', 'Vectis per-domain block list (sender domain scope)')
+add_spam_list_map('allow_email',  'allow_email.map',  'email',  'Vectis per-domain allow list (email scope)')
+add_spam_list_map('allow_domain', 'allow_domain.map', 'domain', 'Vectis per-domain allow list (sender domain scope)')
 
 local function lookup(map, key)
-  if not map then return false end
-  -- rspamd `set` map: get_key returns boolean true on hit, false on miss.
-  -- A non-strict truthiness check would also match every miss because
-  -- `false` is not nil — so we compare for explicit `true`.
-  -- Verified live on rspamd 3.10.2 during v0.1.1 → v0.1.2 fix walk.
-  return map:get_key(key) == true
+  if not map or not key then return false end
+  -- Plain Lua set built by spam_list_parser: true on hit, nil on miss.
+  -- Compare for explicit `true` (keeps the rule this file has always had).
+  return map[key] == true
 end
 
 local function principal_rcpt_domain(task)

@@ -131,6 +131,8 @@ export interface SpamListEntry {
   pattern: string
   network?: string
   created_at: string
+  /** Canonical sender rspamd really matches (Gmail dots / +tag / googlemail removed), when different. */
+  matches_as?: string
 }
 
 export interface DMARCRejectSource {
