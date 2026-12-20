@@ -132,6 +132,8 @@ export default function SpamListsPage({ features = [] }: SpamListsPageProps) {
         <p className="text-muted">
           Entries take effect within seconds of being saved. Allow-listed senders bypass spam scoring;
           block-listed senders are rejected before delivery. Patterns are case-insensitive.
+          Addresses are matched the way the spam filter sees them: dots in a Gmail address and a
+          &ldquo;+tag&rdquo; are ignored, and googlemail.com counts as gmail.com.
         </p>
         <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem' }}>
           {(['block', 'allow', 'dmarc_exception'] as SpamListKind[]).map(k => (
@@ -213,7 +215,7 @@ export default function SpamListsPage({ features = [] }: SpamListsPageProps) {
           <tbody>
             {filtered.map(e => (
               <tr key={e.id}>
-                <td className="mono"><strong>{e.pattern}</strong></td>
+                <td className="mono"><strong>{e.pattern}</strong>{e.matches_as && <div className="text-muted">matches as {e.matches_as}</div>}</td>
                 <td className={isException ? 'mono' : undefined}>{isException ? e.network : e.scope}</td>
                 <td className="text-muted">{new Date(e.created_at).toLocaleString()}</td>
                 <td><button className="btn btn-sm btn-danger" onClick={() => handleDelete(e.id, e.network ? `${e.pattern} from ${e.network}` : e.pattern)}>Remove</button></td>

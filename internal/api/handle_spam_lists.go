@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/Veltara-Works/vectis/internal/mail"
 	"github.com/Veltara-Works/vectis/internal/repository"
 )
 
@@ -154,6 +155,7 @@ func (s *Server) handleCreateSpamListEntry(w http.ResponseWriter, r *http.Reques
 		s.regenerateRspamdSpamConfig()
 	}
 
+	withMatchesAs(entry)
 	respond(w, r, http.StatusCreated, spamListResponse{Entry: entry})
 }
 
@@ -192,6 +194,9 @@ func (s *Server) handleListSpamListEntries(w http.ResponseWriter, r *http.Reques
 	}
 	if entries == nil {
 		entries = []repository.SpamListEntry{}
+	}
+	for i := range entries {
+		withMatchesAs(&entries[i])
 	}
 	respond(w, r, http.StatusOK, entries)
 }
@@ -342,4 +347,14 @@ func normalizeExceptionNetworkForm(network string) (string, string, string) {
 		return "", "INVALID_NETWORK", "network must be an IP address, a CIDR, or a hostname"
 	}
 	return n, "", ""
+}
+
+// withMatchesAs fills MatchesAs for allow/block entries whose pattern rspamd
+// will see in a different, canonical form (#403). DMARC exceptions key on the
+// header From domain, which the alias rewrite does not make worth showing.
+func withMatchesAs(e *repository.SpamListEntry) {
+	if e == nil || (e.Kind != repository.SpamListAllow && e.Kind != repository.SpamListBlock) {
+		return
+	}
+	e.MatchesAs = mail.CanonicalSpamListPattern(e.Scope, e.Pattern)
 }

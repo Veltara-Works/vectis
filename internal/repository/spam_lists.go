@@ -33,6 +33,10 @@ type SpamListEntry struct {
 	Pattern   string    `json:"pattern"`
 	Network   *string   `json:"network,omitempty"` // dmarc_exception only: IP, CIDR or hostname
 	CreatedAt time.Time `json:"created_at"`
+	// MatchesAs is the canonical sender this allow/block entry really matches
+	// after rspamd's alias rewrite (#403), when that differs from Pattern.
+	// Computed by the API, not stored.
+	MatchesAs string `json:"matches_as,omitempty"`
 }
 
 // SpamListCreate holds fields for creating a spam-list entry. Pattern is
