@@ -113,6 +113,11 @@ section for the analysis.
 > the row had stayed at 1.7.1 through earlier bumps) and the builder image →
 > `golang:1.27-alpine` (moved in #326).
 
+> **Full regeneration 2026-12-22** for the first v0.1.69 dependency batch (still 40
+> packages): `x/crypto` → v0.62.0, `valkey-go` → v1.0.81. No module added or dropped,
+> licenses unchanged. Category 2 recomputed from `web/package-lock.json`:
+> `react-router` → v8.5.5, `@remix-run/route-pattern` stays v0.22.1, 6 packages, all MIT.
+
 ---
 
 ## 1. Go modules (compiled into the binaries)
@@ -159,8 +164,8 @@ fork) and are listed separately to reflect that.
 | `github.com/russellhaering/goxmldsig` | v1.6.1 | Apache-2.0 |
 | `github.com/spf13/cobra` | v1.10.2 | Apache-2.0 |
 | `github.com/spf13/pflag` | v1.0.9 | BSD-3-Clause |
-| `github.com/valkey-io/valkey-go` | v1.0.80 | Apache-2.0 |
-| `golang.org/x/crypto` | v0.61.0 | BSD-3-Clause |
+| `github.com/valkey-io/valkey-go` | v1.0.81 | Apache-2.0 |
+| `golang.org/x/crypto` | v0.62.0 | BSD-3-Clause |
 | `golang.org/x/oauth2` | v0.38.0 | BSD-3-Clause |
 | `golang.org/x/sync/semaphore` | v0.25.0 | BSD-3-Clause |
 | `golang.org/x/sys` | v0.51.0 | BSD-3-Clause |
@@ -187,7 +192,7 @@ distributed and are out of scope.
 | `react` | 19.3.1 | MIT |
 | `react-dom` | 19.3.1 | MIT |
 | `scheduler` | 0.28.0 | MIT |
-| `react-router` | 8.5.3 | MIT |
+| `react-router` | 8.5.5 | MIT |
 | `@remix-run/route-pattern` | 0.22.1 | MIT |
 | `cookie-es` | 3.1.1 | MIT |
 
