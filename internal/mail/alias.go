@@ -8,12 +8,13 @@ import "strings"
 //
 // rspamd 4's `aliases` module (on by default) rewrites the envelope and MIME
 // From before any Vectis rule runs: dots are removed from a Gmail local part,
-// a "+tag" is stripped from any address, and googlemail.com becomes
-// gmail.com (#403). The rspamd rules match on both the stored and the
-// canonical key (rspamd.local.lua), so an entry still works as typed; this
-// tells the operator which address it will really match.
+// and a "+tag" is stripped from any address (#403). googlemail.com is treated
+// as gmail.com by our own rules (rspamd 4.0 rewrote it; 4.3 doesn't). The
+// rspamd rules match on both the stored and the canonical key
+// (rspamd.local.lua), so an entry still works as typed; this tells the operator
+// which address it will really match.
 //
-// It mirrors lua_aliases.apply_service_rules in rspamd 4.0.1. That Lua is the
+// It mirrors canonical_address in rspamd.local.lua. That Lua is the
 // authority for matching; this function only drives what the API shows.
 //
 // scope is "email" (an address) or "domain" (a sender domain).

@@ -22,26 +22,33 @@ local rspamd_logger = require "rspamd_logger"
 -- CANONICAL MATCHING (#403). rspamd 4's `aliases` module (on by default) runs
 -- as a top-priority prefilter and rewrites the envelope and MIME From IN PLACE
 -- before any rule here sees them: Gmail dots removed, "+tag" stripped from any
--- address, googlemail.com -> gmail.com. A list entry stored as typed
+-- address. A list entry stored as typed
 -- ("first.last@gmail.com", "user+news@example.com") could therefore never
 -- match. Each entry is stored under its raw key AND its canonical key, using
 -- rspamd's own lua_aliases.apply_service_rules, so the two sides can't drift
 -- on an rspamd upgrade. With the aliases module off, the raw key still
 -- matches; the canonical key only ever names the same mailbox (Gmail) or the
 -- untagged address the module would have produced.
+--
+-- googlemail.com and gmail.com are one mailbox namespace. rspamd 4.0 rewrote
+-- the domain too; 4.3 no longer does, because the two differ in DNS. So the
+-- fold is done here, and senders are looked up under both forms (`listed`).
 local lua_aliases_ok, lua_aliases = pcall(require, 'lua_aliases')
 if not lua_aliases_ok or type(lua_aliases) ~= 'table' or type(lua_aliases.apply_service_rules) ~= 'function' then
   lua_aliases = nil
 end
 
 -- canonical_address("First.Last+x@googlemail.com") -> "firstlast@gmail.com";
--- returns nil when rspamd would not rewrite it (or the library is absent).
+-- returns nil when that changes nothing.
 local function canonical_address(addr)
-  if not lua_aliases then return nil end
   local user, domain = string.match(addr, '^(.+)@([^@]+)$')
   if not user then return nil end
-  local ok, nu, _, nd = pcall(lua_aliases.apply_service_rules, { user = user, domain = domain, addr = addr })
-  if not ok or (not nu and not nd) then return nil end
+  local nu, nd
+  if lua_aliases then
+    local ok, u, _, d = pcall(lua_aliases.apply_service_rules, { user = user, domain = domain, addr = addr })
+    if ok then nu, nd = u, d end
+  end
+  if not nd and domain == 'googlemail.com' then nd = 'gmail.com' end
   local c = (nu or user) .. '@' .. (nd or domain)
   if c == addr then return nil end
   return c
@@ -100,6 +107,16 @@ local function lookup(map, key)
   return map[key] == true
 end
 
+-- Is the sender (an address or a domain) on this list for the recipient domain?
+local function listed(map, rcpt_domain, ident)
+  if not ident then return false end
+  if lookup(map, rcpt_domain .. ':' .. ident) then return true end
+  local c
+  if string.find(ident, '@', 1, true) then c = canonical_address(ident) else c = canonical_domain(ident) end
+  if not c then return false end
+  return lookup(map, rcpt_domain .. ':' .. c)
+end
+
 local function principal_rcpt_domain(task)
   local rcpt = task:get_principal_recipient()
   if not rcpt then return nil end
@@ -130,18 +147,15 @@ rspamd_config:register_symbol{
     local from_addr, from_domain = smtp_from(task)
     if not from_addr and not from_domain then return end
 
-    local key_email  = from_addr   and (rcpt_domain .. ':' .. from_addr)   or nil
-    local key_domain = from_domain and (rcpt_domain .. ':' .. from_domain) or nil
-
     -- Block list takes precedence over allow list for the same recipient.
     -- Email-scope hits take precedence over domain-scope hits within a list.
-    if key_email and lookup(maps.block_email, key_email) then
+    if listed(maps.block_email, rcpt_domain, from_addr) then
       task:insert_result('VECTIS_BLOCK_EMAIL', 1.0, from_addr)
       task:set_pre_result('reject', 'Sender is on the recipient block list')
       rspamd_logger.infox(task, 'vectis: block-email hit rcpt=%s from=%s', rcpt_domain, from_addr)
       return
     end
-    if key_domain and lookup(maps.block_domain, key_domain) then
+    if listed(maps.block_domain, rcpt_domain, from_domain) then
       task:insert_result('VECTIS_BLOCK_DOMAIN', 1.0, from_domain)
       task:set_pre_result('reject', 'Sender domain is on the recipient block list')
       rspamd_logger.infox(task, 'vectis: block-domain hit rcpt=%s from_domain=%s', rcpt_domain, from_domain)
@@ -269,8 +283,7 @@ rspamd_config:register_symbol{
     local dmarc_ok = task:get_symbol('DMARC_POLICY_ALLOW')
 
     local function hit(map, ident, authed)
-      if not ident or not authed then return false end
-      return lookup(map, rcpt_domain .. ':' .. ident)
+      return authed and listed(map, rcpt_domain, ident)
     end
 
     local matched, why
@@ -285,9 +298,9 @@ rspamd_config:register_symbol{
     if not matched then
       -- Log the near-miss: an unauthenticated match is the interesting case,
       -- because silence would otherwise look identical to "not on the list".
-      if (env_addr and lookup(maps.allow_email, rcpt_domain .. ':' .. env_addr) and not spf_ok)
-        or (env_domain and lookup(maps.allow_domain, rcpt_domain .. ':' .. env_domain) and not spf_ok)
-        or (hdr_domain and lookup(maps.allow_domain, rcpt_domain .. ':' .. hdr_domain) and not dmarc_ok) then
+      if (listed(maps.allow_email, rcpt_domain, env_addr) and not spf_ok)
+        or (listed(maps.allow_domain, rcpt_domain, env_domain) and not spf_ok)
+        or (listed(maps.allow_domain, rcpt_domain, hdr_domain) and not dmarc_ok) then
         rspamd_logger.infox(task, 'vectis: allow list matched but sender NOT authenticated — ignoring (rcpt=%s spf=%s dmarc=%s)',
           rcpt_domain, tostring(spf_ok), tostring(dmarc_ok))
       end
