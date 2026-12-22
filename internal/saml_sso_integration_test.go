@@ -85,6 +85,8 @@ type mintOpts struct {
 	email       string
 	assertionID string // override to force a replay collision; "" = generated
 	corruptSig  bool   // flip a byte of the signature after signing
+	// strip removes parts of the assertion before it is signed
+	strip func(a *saml.Assertion)
 }
 
 // mint produces a signed SAML Response XML string per opts.
@@ -129,6 +131,9 @@ func (t2 *samlTestIdP) mint(t *testing.T, o mintOpts) string {
 	}
 	if o.assertionID != "" {
 		req.Assertion.ID = o.assertionID // signed over below, so this is a real, valid signature
+	}
+	if o.strip != nil {
+		o.strip(req.Assertion)
 	}
 	if err := req.MakeAssertionEl(); err != nil {
 		t.Fatalf("MakeAssertionEl: %v", err)
@@ -300,6 +305,29 @@ func TestSAMLAssertion_NegativeCasesRejected(t *testing.T) {
 				return mintOpts{now: saml.TimeNow(), requestID: reqID, audience: samlTestSPEntityID, recipient: samlTestACSURL, email: samlTestEmail}
 			},
 			relayOverride: "bogus-relay-state-not-in-valkey",
+		},
+		// Correctly signed, but missing parts the validator reads. crewjam
+		// before v0.5.2 panicked on these (GO-2026-6909).
+		{
+			name: "signed assertion without a Subject",
+			opts: func(reqID string) mintOpts {
+				return mintOpts{now: saml.TimeNow(), requestID: reqID, audience: samlTestSPEntityID, recipient: samlTestACSURL, email: samlTestEmail,
+					strip: func(a *saml.Assertion) { a.Subject = nil }}
+			},
+		},
+		{
+			name: "signed assertion without a NameID",
+			opts: func(reqID string) mintOpts {
+				return mintOpts{now: saml.TimeNow(), requestID: reqID, audience: samlTestSPEntityID, recipient: samlTestACSURL, email: samlTestEmail,
+					strip: func(a *saml.Assertion) { a.Subject.NameID = nil }}
+			},
+		},
+		{
+			name: "signed assertion without Conditions",
+			opts: func(reqID string) mintOpts {
+				return mintOpts{now: saml.TimeNow(), requestID: reqID, audience: samlTestSPEntityID, recipient: samlTestACSURL, email: samlTestEmail,
+					strip: func(a *saml.Assertion) { a.Conditions = nil }}
+			},
 		},
 	}
 
