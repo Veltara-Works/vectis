@@ -1339,6 +1339,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.With(requireSuperAdmin()).Delete("/deliverability/warmup/{warmupID}", s.handleDeleteWarmup)
 			r.With(requireSuperAdmin()).Get("/deliverability/rbl", s.handleRBLStatus)
 			r.With(requireSuperAdmin()).Post("/deliverability/rbl/check", s.handleRBLCheckNow)
+			r.With(requireSuperAdmin()).Get("/deliverability/system-mail", s.handleSystemMailCheck)
 			r.With(requireSuperAdmin()).Get("/deliverability/fbl", s.handleListFBLReports)
 			r.With(requireSuperAdmin()).Post("/deliverability/fbl", s.handleCreateFBLReport)
 

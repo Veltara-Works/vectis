@@ -157,6 +157,11 @@ func SPFRecord(ipv4 string) string {
 	return strings.Join(parts, " ")
 }
 
+// HostnameSPFRecord is the SPF record for the server's own hostname. System
+// emails come from noreply@<hostname>, which the SPF records of the hosted
+// domains don't cover (#377).
+const HostnameSPFRecord = "v=spf1 a -all"
+
 // DMARCRecord returns a recommended DMARC TXT record.
 func DMARCRecord(domain string) string {
 	return fmt.Sprintf("v=DMARC1; p=quarantine; rua=mailto:dmarc@%s; fo=1", domain)

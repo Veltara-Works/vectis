@@ -9,6 +9,7 @@ vi.mock('../api/client', () => ({
     deliverability: vi.fn(),
     rblStatus: vi.fn().mockResolvedValue({ ips: [] }),
     rblCheckNow: vi.fn(),
+    systemMailCheck: vi.fn().mockResolvedValue({ from: 'noreply@mail.test.com', status: 'pass', detail: 'ok' }),
     warmupList: vi.fn().mockResolvedValue([]),
     warmupStart: vi.fn(),
     warmupCancel: vi.fn(),

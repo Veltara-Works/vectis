@@ -357,6 +357,29 @@ export default function SetupWizard() {
             </div>
           )}
 
+          {serverHost && serverHost !== activeDomain.name && (
+            <div className="card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong>Server SPF Record</strong>
+                <span className="badge badge-success">recommended</span>
+              </div>
+              <p className="text-muted" style={{ fontSize: '0.85rem', margin: '0.5rem 0 0' }}>
+                Lets password reset and alert emails from this server reach other mail providers.
+                Add it where the DNS for <strong>{serverHost}</strong> is managed. You only need it once per server.
+              </p>
+              <table style={{ marginTop: '0.5rem' }}>
+                <tbody>
+                  <tr><td className="text-muted" style={{ width: '80px' }}>Type</td><td className="mono">TXT</td></tr>
+                  <tr><td className="text-muted">Name</td><td className="mono">{serverHost}</td></tr>
+                  <tr><td className="text-muted">Value</td><td className="mono" style={{ wordBreak: 'break-all' }}>v=spf1 a -all</td></tr>
+                </tbody>
+              </table>
+              <button className="btn btn-sm mt-1" onClick={() => copyToClipboard('v=spf1 a -all', 'host-spf')}>
+                {copied === 'host-spf' ? 'Copied!' : 'Copy Value'}
+              </button>
+            </div>
+          )}
+
           <div className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <strong>DMARC Record</strong>

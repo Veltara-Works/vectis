@@ -3,6 +3,7 @@ import { api } from '../api/client.ts'
 import { extractError } from '../lib/errors.ts'
 import DomainSelect from '../components/DomainSelect.tsx'
 import BlocklistCard from '../components/BlocklistCard.tsx'
+import SystemMailCard from '../components/SystemMailCard.tsx'
 import WarmupCard from '../components/WarmupCard.tsx'
 
 interface Domain { id: string; name: string }
@@ -74,6 +75,8 @@ export default function DeliverabilityPage() {
       {error && <div className="alert alert-error">{error}</div>}
 
       <BlocklistCard />
+
+      <SystemMailCard />
 
       <WarmupCard />
 
