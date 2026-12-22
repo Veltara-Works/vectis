@@ -118,6 +118,9 @@ section for the analysis.
 > licenses unchanged. Category 2 recomputed from `web/package-lock.json`:
 > `react-router` → v8.5.5, `@remix-run/route-pattern` stays v0.22.1, 6 packages, all MIT.
 
+> **2026-12-22** (SAML upgrade): `crewjam/saml` → v0.6.3, which drops its
+> `mattermost/xml-roundtrip-validator` dependency. Now 39 packages, licenses unchanged.
+
 ---
 
 ## 1. Go modules (compiled into the binaries)
@@ -137,7 +140,7 @@ fork) and are listed separately to reflect that.
 | `github.com/boombuler/barcode` | 6c824513bacc | MIT |
 | `github.com/cespare/xxhash/v2` | v2.3.0 | MIT |
 | `github.com/coreos/go-oidc/v3/oidc` | v3.22.0 | Apache-2.0 |
-| `github.com/crewjam/saml` | v0.5.2 | BSD-2-Clause |
+| `github.com/crewjam/saml` | v0.6.3 | BSD-2-Clause |
 | `github.com/emersion/go-imap` | v1.2.1 | MIT |
 | `github.com/emersion/go-sasl` | b788ff22d5a6 | MIT |
 | `github.com/go-chi/chi/v5` | v5.5.0 | MIT |
@@ -152,7 +155,6 @@ fork) and are listed separately to reflect that.
 | `github.com/jackc/pgx/v5` | v5.13.0 | MIT |
 | `github.com/jackc/puddle/v2` | v2.2.3 | MIT |
 | `github.com/jonboulle/clockwork` | v0.5.0 | Apache-2.0 |
-| `github.com/mattermost/xml-roundtrip-validator` | v0.1.0 | Apache-2.0 |
 | `github.com/munnerz/goautoneg` | a7dc8b61c822 | BSD-3-Clause |
 | `github.com/pquerna/otp` | v1.5.0 | Apache-2.0 |
 | `github.com/prometheus/client_golang/internal/.../gddo/httputil` | v1.25.0 | BSD-3-Clause |
