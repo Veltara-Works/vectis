@@ -155,7 +155,10 @@ func (t *Tailer) run() {
 		}
 	}()
 
-	// Outer loop: open, tail, reopen on rotation or error.
+	// Outer loop: open, tail, reopen on rotation or error. Only the first open
+	// skips to the end (history); a file that replaced a rotated one is read
+	// from the start, or events logged before the reopen would be lost.
+	fromStart := false
 	for {
 		select {
 		case <-t.stopCh:
@@ -163,8 +166,16 @@ func (t *Tailer) run() {
 		default:
 		}
 
-		if err := t.tailOnce(); err != nil {
+		rotated, err := t.tailOnce(fromStart)
+		if err != nil {
 			t.logger.Warn("postfix log tailer iteration ended", "error", err)
+		}
+		if os.IsNotExist(err) {
+			fromStart = true // whatever appears here later is new
+		}
+		if rotated {
+			fromStart = true
+			continue
 		}
 
 		// Brief backoff before reopening (file missing, rotated, etc).
@@ -176,61 +187,82 @@ func (t *Tailer) run() {
 	}
 }
 
-// tailOnce opens the file, seeks to the end, and reads lines until EOF
-// or the file is rotated (detected via inode change on periodic stat).
-func (t *Tailer) tailOnce() error {
+// rotateCheckInterval is how often the tailer looks for a replaced log file.
+// A variable so tests don't have to wait for it.
+var rotateCheckInterval = 5 * time.Second
+
+// tailOnce opens the file and reads lines until it is rotated (a different file
+// at the path, or a truncated one) or an error occurs. It starts at the end of
+// the file unless fromStart is set. rotated reports that the old file was read
+// to its end and a new one is ready at the path.
+func (t *Tailer) tailOnce(fromStart bool) (rotated bool, err error) {
 	f, err := os.Open(t.path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer f.Close()
 
-	// Seek to end on first open so we don't reprocess historical lines.
-	if _, err := f.Seek(0, io.SeekEnd); err != nil {
-		return err
+	var offset int64
+	if !fromStart {
+		if offset, err = f.Seek(0, io.SeekEnd); err != nil {
+			return false, err
+		}
 	}
 
 	origStat, err := f.Stat()
 	if err != nil {
-		return err
+		return false, err
 	}
 	origInode := inode(origStat)
 
 	reader := bufio.NewReader(f)
+	var partial string // start of a line whose end isn't written yet
 
-	rotateCheckTicker := time.NewTicker(5 * time.Second)
+	rotateCheckTicker := time.NewTicker(rotateCheckInterval)
 	defer rotateCheckTicker.Stop()
 
 	for {
 		select {
 		case <-t.stopCh:
-			return nil
+			return false, nil
 		case <-rotateCheckTicker.C:
-			// Check for rotation: different inode or file shrunk.
+			// No file at the path means a rotation is half done: Postfix still
+			// writes to the renamed file we hold open, so keep reading it.
 			st, err := os.Stat(t.path)
-			if err != nil {
-				return err
+			if err != nil && !os.IsNotExist(err) {
+				return false, err
 			}
-			if inode(st) != origInode || st.Size() < origStat.Size() {
-				return nil // caller will reopen
+			if err == nil && inode(st) != origInode {
+				rotated = true
+			} else if err == nil && st.Size() < offset {
+				// Truncated in place: the unread lines are gone, and reading on
+				// could report new ones twice once the file regrows.
+				return true, nil
 			}
 		default:
 		}
 
-		line, err := reader.ReadString('\n')
+		chunk, err := reader.ReadString('\n')
+		offset += int64(len(chunk))
+		partial += chunk
 		if err == io.EOF {
+			if rotated {
+				return true, nil // old file drained; caller opens the new one
+			}
 			// No data yet — sleep briefly and try again.
 			select {
 			case <-t.stopCh:
-				return nil
+				return false, nil
 			case <-time.After(250 * time.Millisecond):
 			}
 			continue
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 
+		line := partial
+		partial = ""
 		t.processLine(strings.TrimRight(line, "\n"))
 	}
 }

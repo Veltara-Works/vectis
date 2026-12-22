@@ -30,4 +30,7 @@ fi
 # file via the shared postfix-logs volume for delivery/bounce webhooks.
 tail -n 0 -F /var/log/postfix/mail.log &
 
+# Rotate that log daily and prune old copies (#402).
+rotate-maillog.sh &
+
 exec "$@"

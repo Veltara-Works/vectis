@@ -235,7 +235,10 @@ services:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "postfix status || exit 1"]
+      # What `postfix status` runs, minus its logging: that wrote 4 lines to
+      # mail.log per probe, 98% of the file (#402). `master -t` exits 1 while
+      # the master daemon holds its lock, 0 when nothing is running.
+      test: ["CMD-SHELL", "/usr/libexec/postfix/master -t 2>/dev/null; [ $$? -eq 1 ]"]
       # interval shortened from 30s so the first probe fires inside the
       # apply window; with no start_period a 30s interval meant the first
       # check landed too late and the orchestrator's recreate race could

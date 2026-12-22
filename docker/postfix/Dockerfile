@@ -47,11 +47,11 @@ VOLUME ["/etc/postfix", "/var/vectis/mail", "/etc/ssl/mail", "/var/log/postfix"]
 EXPOSE 25 465 587
 
 # Postfix needs to run in foreground
-COPY docker/postfix/docker-entrypoint.sh /usr/local/bin/
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+COPY docker/postfix/docker-entrypoint.sh docker/postfix/rotate-maillog.sh /usr/local/bin/
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh /usr/local/bin/rotate-maillog.sh
 
 HEALTHCHECK --interval=30s --timeout=10s --retries=3 \
-    CMD postfix status || exit 1
+    CMD /usr/libexec/postfix/master -t 2>/dev/null; [ $? -eq 1 ]
 
 ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["postfix", "start-fg"]
