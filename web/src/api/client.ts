@@ -110,6 +110,14 @@ export interface RBLIPStatus {
   clean: boolean
 }
 
+export interface SystemMailCheck {
+  from: string
+  status: 'pass' | 'warn' | 'fail'
+  detail: string
+  record_name?: string
+  record_value?: string
+}
+
 export interface RBLStatusResponse {
   status?: 'no_ips_yet'
   checked_at?: string
@@ -347,6 +355,9 @@ export const api = {
   // Outbound RBL monitoring (super_admin only).
   rblStatus: () => request<RBLStatusResponse>('GET', '/deliverability/rbl'),
   rblCheckNow: () => request<{ total: number; listed: number; unknown: number }>('POST', '/deliverability/rbl/check'),
+
+  // Would notification emails from noreply@<hostname> pass DMARC? (super_admin only)
+  systemMailCheck: () => request<SystemMailCheck>('GET', '/deliverability/system-mail'),
 
   // IP warmup (super_admin only).
   warmupList: () => request<WarmupEntry[]>('GET', '/deliverability/warmup'),

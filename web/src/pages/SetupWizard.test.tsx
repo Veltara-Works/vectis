@@ -69,6 +69,9 @@ describe('SetupWizard', () => {
       expect(screen.getByText('MX Record')).toBeInTheDocument()
       expect(screen.getByText('SPF Record')).toBeInTheDocument()
     })
+    // The server's own hostname needs SPF too, for system emails (#377).
+    expect(screen.getByText('Server SPF Record')).toBeInTheDocument()
+    expect(screen.getByText('v=spf1 a -all')).toBeInTheDocument()
   })
 
   it('resumes at step 3 when domain exists but is unverified', async () => {
