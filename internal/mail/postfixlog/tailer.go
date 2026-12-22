@@ -232,8 +232,12 @@ func (t *Tailer) tailOnce(fromStart bool) (rotated bool, err error) {
 			if err != nil && !os.IsNotExist(err) {
 				return false, err
 			}
-			if err == nil && (inode(st) != origInode || st.Size() < offset) {
+			if err == nil && inode(st) != origInode {
 				rotated = true
+			} else if err == nil && st.Size() < offset {
+				// Truncated in place: the unread lines are gone, and reading on
+				// could report new ones twice once the file regrows.
+				return true, nil
 			}
 		default:
 		}
