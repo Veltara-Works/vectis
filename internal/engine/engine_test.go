@@ -689,7 +689,7 @@ func TestSpamLists_AllowNearMissLogsEmailScope(t *testing.T) {
 	if lua == "" {
 		t.Fatal("rspamd.local.lua not generated")
 	}
-	if !strings.Contains(lua, "lookup(maps.allow_email, rcpt_domain .. ':' .. env_addr) and not spf_ok") {
+	if !strings.Contains(lua, "listed(maps.allow_email, rcpt_domain, env_addr) and not spf_ok") {
 		t.Error("allow-list near-miss logging must also check allow_email.map (envelope address), not just allow_domain.map")
 	}
 }
@@ -697,8 +697,9 @@ func TestSpamLists_AllowNearMissLogsEmailScope(t *testing.T) {
 // rspamd 4's aliases module rewrites the sender (Gmail dots, +tag,
 // googlemail) before the spam-list rules run, so the four lists must be loaded
 // through the canonicalising callback, not as plain `set` maps that only hold
-// the raw pattern (#403). The Lua behaviour itself was checked against
-// rspamd 4.0.1's lua_aliases; this guards the wiring.
+// the raw pattern (#403). rspamd 4.3 stopped rewriting googlemail.com, so the
+// sender is looked up under its canonical form too. The Lua behaviour itself was
+// checked by scanning with rspamd 4.0.1 and 4.3.0; this guards the wiring.
 func TestSpamLists_CanonicalMatchWiring(t *testing.T) {
 	files, err := Generate(testData())
 	if err != nil {
@@ -717,6 +718,9 @@ func TestSpamLists_CanonicalMatchWiring(t *testing.T) {
 	for _, want := range []string{
 		"pcall(require, 'lua_aliases')",
 		"lua_aliases.apply_service_rules",
+		"if not nd and domain == 'googlemail.com' then nd = 'gmail.com' end",
+		"if listed(maps.block_email, rcpt_domain, from_addr) then",
+		"if listed(maps.block_domain, rcpt_domain, from_domain) then",
 		"add_spam_list_map('block_email',  'block_email.map',  'email',",
 		"add_spam_list_map('block_domain', 'block_domain.map', 'domain',",
 		"add_spam_list_map('allow_email',  'allow_email.map',  'email',",
