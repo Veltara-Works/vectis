@@ -366,6 +366,7 @@ export default function SetupWizard() {
               <p className="text-muted" style={{ fontSize: '0.85rem', margin: '0.5rem 0 0' }}>
                 Lets password reset and alert emails from this server reach other mail providers.
                 Add it where the DNS for <strong>{serverHost}</strong> is managed. You only need it once per server.
+                If that name already has an SPF record, add <code>a</code> to it instead of creating a second one.
               </p>
               <table style={{ marginTop: '0.5rem' }}>
                 <tbody>

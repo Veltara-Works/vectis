@@ -18,6 +18,7 @@ export default function SystemMailCard() {
       .then(d => { setData(d); setError('') })
       .catch((err: unknown) => {
         if (err instanceof ApiError && err.status === 403) { setHidden(true); return }
+        setData(null) // don't leave an old result next to the error
         setError(extractError(err, 'Could not check system emails'))
       })
       .finally(() => setChecking(false))

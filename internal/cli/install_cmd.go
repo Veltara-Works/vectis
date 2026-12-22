@@ -413,7 +413,8 @@ func printHostnameDNS(cmd *cobra.Command, hostname string) {
 	// System emails come from noreply@<hostname>; without this, receivers that
 	// enforce DMARC can drop password resets and alerts (#377).
 	fmt.Fprintf(cmd.OutOrStdout(), "    TXT   %s.   →  \"%s\"\n", hostname, dkim.HostnameSPFRecord)
-	fmt.Fprintln(cmd.OutOrStdout(), "    (SPF for system emails such as password resets)")
+	fmt.Fprintln(cmd.OutOrStdout(), "    (SPF for system emails such as password resets. If this name already")
+	fmt.Fprintln(cmd.OutOrStdout(), "    has an SPF record, add \"a\" to that one instead of a second record.)")
 
 	// IPv6 is only suggested when (a) we can reach the v6 internet AND
 	// (b) reverse DNS for that v6 address already resolves back to this
