@@ -22,6 +22,12 @@ type createAPIKeyResponse struct {
 	APIKey repository.APIKey `json:"api_key"`
 }
 
+// scopeWithin reports whether an API key scoped to child stays inside parent. An
+// empty child means all domains, so it is never within a scoped parent.
+func scopeWithin(child, parent []string) bool {
+	return len(child) > 0 && len(intersectDomainIDs(child, parent)) == len(child)
+}
+
 // --- GET /api/v1/api-keys ---
 
 func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
@@ -31,7 +37,9 @@ func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
 	var keys []repository.APIKey
 	var err error
 
-	if auth.CanManageAdmins(role) {
+	scope, _ := getAPIKeyScope(r.Context())
+	scoped := isScopedAPIKey(r.Context())
+	if auth.CanManageAdmins(role) && !scoped {
 		keys, err = s.apiKeys.ListAll(r.Context())
 	} else {
 		keys, err = s.apiKeys.ListByAdmin(r.Context(), adminID)
@@ -43,6 +51,15 @@ func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if scoped {
+		visible := []repository.APIKey{}
+		for _, k := range keys {
+			if scopeWithin(k.ScopedDomainIDs, scope) {
+				visible = append(visible, k)
+			}
+		}
+		keys = visible
+	}
 	if keys == nil {
 		keys = []repository.APIKey{}
 	}
@@ -149,6 +166,12 @@ func (s *Server) handleRevokeAPIKey(w http.ResponseWriter, r *http.Request) {
 	}
 	if key == nil {
 		respondError(w, r, http.StatusNotFound, "NOT_FOUND", "API key not found")
+		return
+	}
+	if scope, _ := getAPIKeyScope(r.Context()); isScopedAPIKey(r.Context()) &&
+		(key.AdminID != adminID || !scopeWithin(key.ScopedDomainIDs, scope)) {
+		respondError(w, r, http.StatusForbidden, "API_KEY_DOMAIN_SCOPE",
+			"This API key can only revoke its owner's keys within its own domains")
 		return
 	}
 	if key.AdminID != adminID && !auth.CanManageAdmins(role) {

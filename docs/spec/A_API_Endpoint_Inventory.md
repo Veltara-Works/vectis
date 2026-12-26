@@ -162,7 +162,7 @@ Spam-list field-level extensions to `PATCH /domains/{domainID}` (`spam_threshold
 
 1. `POST /mailboxes` with `{ domain_id, local_part, password, quota_mb?, display_name? }`
 2. API validates domain exists and is active
-3. API validates `local_part` uniqueness within domain
+3. API validates `local_part`: no `/`, `.` or `..` (it becomes a directory name), and unique within the domain
 4. API hashes password with Argon2id
 5. API inserts mailbox into Postgres
 6. API creates Maildir: `/var/vectis/mail/<domain>/<local_part>/Maildir/{cur,new,tmp}`
@@ -223,6 +223,7 @@ The Edit modal handles email + role + password + (when actor has TOTP enabled) a
 | POST | /api/v1/api-keys | Create API key | session |
 | DELETE | /api/v1/api-keys/{keyID} | Revoke API key | session |
 
+- **Domain-scoped API keys.** A key created with `scoped_domain_ids` works only on routes about those domains, whatever its owner's role. Platform-wide routes (every super_admin route, `POST /domains`, `GET /admins`) and the owner's account routes (`/auth/sessions`, `/auth/totp*`, logout, SSO disconnect) return 403 `API_KEY_DOMAIN_SCOPE`. It can list and revoke only its owner's keys that are within its own scope.
 - **IP warmup limit (#287).** While a warmup is active (A.13), each message's recipients outside this server are counted against today's limit, all or none. Over the limit, `POST /send` returns 429 `WARMUP_LIMIT` with `Retry-After` (seconds until the daily reset) and the message is not accepted; in `/send/batch` the message's result carries `code: "WARMUP_LIMIT"`. Recipients on domains hosted here don't count. A message that fails to send after being counted is given back. Authenticated SMTP submission (587/465) is held to the same limit by the Postfix policy server: recipients are counted at RCPT and reserved at DATA, and a message over the limit gets `452 4.5.3` (deferred, not bounced).
 
 Domain scoping: handlers enforce that a session/api-key may only act on domains within the actor's authorised set.

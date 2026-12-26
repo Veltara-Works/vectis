@@ -232,8 +232,8 @@ type AlertsConfig struct {
 //   - "vectis-postfix:10587" — the bundled Postfix's internal listener, which
 //     trusts the stack's networks (mynetworks) and applies the submission
 //     trace sanitisation, as for the send API (#227)
-//   - "vectis-postfix:25"    — also trusted via mynetworks, but stamps the
-//     api container's internal address into Received
+//   - "vectis-postfix:25"    — the public listener, which no longer relays;
+//     the alerter uses 10587 instead when it finds this older value
 //   - ""                     — disabled; monitor logs a warning once
 //
 // Recipients may be left empty, in which case the alerter falls back

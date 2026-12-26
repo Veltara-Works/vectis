@@ -6,12 +6,15 @@
 # ==========================================================================
 smtp      inet  n       -       n       -       -       smtpd
   -o smtpd_sasl_auth_enable=no
+  -o smtpd_relay_restrictions=reject_unauth_destination
+  -o smtpd_recipient_restrictions=reject_unauth_destination,reject_unknown_recipient_domain
 # Port 25 is for server-to-server mail: it doesn't offer AUTH. Mail clients and
 # webmail submit on 587/465, where the policy hooks below apply send-suspend,
 # the abuse rate limit and the IP warmup limit; offering AUTH on 25 let an
-# authenticated client bypass all three. Vectis's own senders (the send API on
-# the internal 10587 listener below, alerts on 25) are trusted via mynetworks
-# and never authenticate.
+# authenticated client bypass all three. It accepts mail for hosted domains only
+# and trusts no client address, not even mynetworks: Docker can present an
+# outside connection as an internal address. Vectis's own senders (send API,
+# alerts) use the unpublished 10587 listener below.
 #
 # The submission/smtps services call the Vectis send-suspend policy server (the
 # api container's submission-policy listener) once per message at the DATA
@@ -55,7 +58,7 @@ smtps     inet  n       -       n       -       -       smtpd
 # submission trace sanitisation could not be applied there without also
 # stripping inbound Received chains. This listener is reached only over the
 # stack's Docker networks: the compose file publishes 25/465/587, never 10587.
-# It trusts mynetworks exactly as :25 trusts the API (no AUTH; anyone else is
+# It is the only listener that relays for mynetworks (no AUTH; anyone else is
 # refused) and inherits main.cf's milters, so rspamd treats this mail exactly as
 # it did on :25. Only the cleanup service differs.
 10587     inet  n       -       n       -       -       smtpd

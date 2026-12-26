@@ -13,11 +13,22 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/Veltara-Works/vectis/internal/auth"
+	"github.com/Veltara-Works/vectis/internal/maildir"
 	"github.com/Veltara-Works/vectis/internal/repository"
 	"github.com/Veltara-Works/vectis/internal/validonx"
 )
 
-var validLocalPartRe = regexp.MustCompile(`^[a-zA-Z0-9.!#$%&'*+/=?^_` + "`" + `{|}~-]+$`)
+// mailRoot is where Dovecot keeps mail: mailRoot/<domain>/<local part>/Maildir.
+const mailRoot = "/var/vectis/mail"
+
+var localPartRe = regexp.MustCompile(`^[a-zA-Z0-9.!#$%&'*+=?^_` + "`" + `{|}~-]+$`)
+
+// validLocalPart reports whether s can name a mailbox. RFC 5322 also allows "/",
+// but the local part becomes a directory name, so "/", "." and ".." are refused:
+// they would let a mailbox point at another domain's mail.
+func validLocalPart(s string) bool {
+	return len(s) <= 64 && localPartRe.MatchString(s) && maildir.SafeSegment(s)
+}
 
 type createMailboxRequest struct {
 	DomainID    string  `json:"domain_id"`
@@ -67,11 +78,17 @@ func (s *Server) handleListMailboxes(w http.ResponseWriter, r *http.Request) {
 // provisionMaildir creates the Maildir cur/new/tmp tree for a mailbox and chowns
 // the domain tree to vmail (uid/gid 5000). Failures are logged, not fatal —
 // Dovecot also creates the Maildir on first delivery. Returns the Maildir base
-// path. Shared by the admin create handler and SCIM provisioning so both lay
+// path, or "" without touching the disk if the name isn't safe as a directory.
+// Shared by the admin create handler and SCIM provisioning so both lay
 // down identical on-disk storage.
 func (s *Server) provisionMaildir(domainName, localPart string) string {
-	domainDir := filepath.Join("/var/vectis/mail", domainName)
-	maildirBase := filepath.Join(domainDir, localPart, "Maildir")
+	userDir, ok := maildir.UserDir(mailRoot, domainName, localPart)
+	if !ok {
+		s.logger.Error("refusing to create Maildir: unsafe path", "domain", domainName, "local_part", localPart)
+		return ""
+	}
+	domainDir := filepath.Dir(userDir)
+	maildirBase := filepath.Join(userDir, "Maildir")
 	for _, sub := range []string{"cur", "new", "tmp"} {
 		if err := os.MkdirAll(filepath.Join(maildirBase, sub), 0700); err != nil {
 			s.logger.Warn("failed to create Maildir", "path", maildirBase, "error", err)
@@ -102,12 +119,12 @@ func (s *Server) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusForbidden, "FORBIDDEN", "You do not have access to this domain")
 		return
 	}
-	if !validLocalPartRe.MatchString(req.LocalPart) {
-		respondError(w, r, http.StatusBadRequest, "INVALID_LOCAL_PART", "Invalid local part format")
-		return
-	}
 	if len(req.LocalPart) > 64 {
 		respondError(w, r, http.StatusBadRequest, "INVALID_LOCAL_PART", "Local part must be 64 characters or fewer")
+		return
+	}
+	if !validLocalPart(req.LocalPart) {
+		respondError(w, r, http.StatusBadRequest, "INVALID_LOCAL_PART", "Invalid local part format")
 		return
 	}
 	if err := auth.ValidatePasswordStrength(req.Password); err != nil {
@@ -195,8 +212,10 @@ func (s *Server) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 
 	// Deliver a welcome email directly to the new Maildir.
 	email := fmt.Sprintf("%s@%s", req.LocalPart, domain.Name)
-	if err := s.deliverWelcomeEmail(maildirBase, email, domain.Name); err != nil {
-		s.logger.Warn("failed to deliver welcome email", "mailbox", email, "error", err)
+	if maildirBase != "" {
+		if err := s.deliverWelcomeEmail(maildirBase, email, domain.Name); err != nil {
+			s.logger.Warn("failed to deliver welcome email", "mailbox", email, "error", err)
+		}
 	}
 
 	adminID := getAdminID(r.Context())
@@ -318,8 +337,11 @@ func (s *Server) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
 	// /var/vectis/mail/{domain}/{local_part} would otherwise survive.
 	maildirPurged := false
 	if domain, derr := s.domains.GetByID(r.Context(), mb.DomainID); derr == nil && domain != nil {
-		userDir := filepath.Join("/var/vectis/mail", domain.Name, mb.LocalPart)
-		if rmErr := os.RemoveAll(userDir); rmErr != nil {
+		// A row from before validLocalPart can still hold an unsafe name. Its
+		// path may be someone else's mail, so leave the disk alone.
+		if userDir, safe := maildir.UserDir(mailRoot, domain.Name, mb.LocalPart); !safe {
+			s.logger.Error("maildir purge refused: unsafe path", "mailbox_id", mailboxID, "local_part", mb.LocalPart)
+		} else if rmErr := os.RemoveAll(userDir); rmErr != nil {
 			s.logger.Warn("maildir purge failed after mailbox delete", "path", userDir, "error", rmErr)
 		} else {
 			maildirPurged = true

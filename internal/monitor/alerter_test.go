@@ -55,3 +55,20 @@ func TestAlerter_EmailReady(t *testing.T) {
 		})
 	}
 }
+
+// Port 25 refuses to relay, so an smtp_host still naming it must be moved to the
+// internal listener or alerts to outside addresses stop.
+func TestNewAlerter_MovesBundledPort25ToInternalListener(t *testing.T) {
+	for in, want := range map[string]string{
+		"vectis-postfix:25":    "vectis-postfix:10587",
+		"postfix:25":           "vectis-postfix:10587",
+		"vectis-postfix:10587": "vectis-postfix:10587",
+		"smtp.example.com:25":  "smtp.example.com:25",
+		"":                     "",
+	} {
+		a := NewAlerter(nil, config.AlertEmailConfig{SMTPHost: in}, config.AlertWebhookConfig{}, "mail.example.com", mustLogger())
+		if a.emailCfg.SMTPHost != want {
+			t.Errorf("smtp_host %q became %q, want %q", in, a.emailCfg.SMTPHost, want)
+		}
+	}
+}

@@ -164,8 +164,8 @@ rate_limits:
 #   2. Set smtp_host to "vectis-postfix:10587", the bundled Postfix's
 #      internal listener (v0.1.58+). It accepts mail from the stack's own
 #      containers without a login and strips internal trace headers, as it
-#      does for the send API. "vectis-postfix:25" also works, but stamps the
-#      api container's internal address into the Received header. The
+#      does for the send API. Port 25 doesn't relay, so an older
+#      "vectis-postfix:25" here is treated as 10587. The
 #      alerter sends plain SMTP without logging in, so an external relay
 #      works only if it accepts unauthenticated mail from this server.
 #   3. Leave recipients empty to fall back to secrets.yaml api.admin_email,
