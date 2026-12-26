@@ -156,13 +156,13 @@ Only specific containers have ports mapped to the host:
 |-----------|-----------|---------------|----------|-------|
 | Traefik | 80 | 80 | TCP (HTTP) | HTTP → HTTPS redirect + ACME challenges |
 | Traefik | 443 | 443 | TCP (HTTPS) | Admin UI + API (TLS terminated by Traefik) |
-| Postfix | 25 | 25 | TCP (SMTP) | Inbound mail (direct mapping, not via Traefik) |
+| Postfix | 25 (IPv4 only) | 25 | TCP (SMTP) | Inbound mail (direct mapping, not via Traefik) |
 | Postfix | 465 | 465 | TCP (SMTPS) | Implicit TLS submission |
 | Postfix | 587 | 587 | TCP (Submission) | STARTTLS submission |
 | Dovecot | 993 | 993 | TCP (IMAPS) | IMAP over TLS (direct mapping, not via Traefik) |
 | Dovecot | 995 | 995 | TCP (POP3S) | POP3 over TLS (direct mapping, not via Traefik) |
 
-Port 25 is server-to-server only: it does not offer SMTP AUTH (`-o smtpd_sasl_auth_enable=no`, #287). Clients and webmail authenticate on 587/465, where the submission policy (send-suspend, abuse rate limit, IP warmup) applies. Vectis's own senders on 25 (send API, alerts) are trusted via `mynetworks`.
+Port 25 is server-to-server only: it does not offer SMTP AUTH (`-o smtpd_sasl_auth_enable=no`, #287). Clients and webmail authenticate on 587/465, where the submission policy (send-suspend, abuse rate limit, IP warmup) applies. It accepts mail for hosted domains only and relays for no one, whatever the client address. Vectis's own senders (send API, alerts) use the unpublished 10587 listener, which trusts `mynetworks`. Port 25 is published on IPv4 only: `vectis-mail` has no IPv6, so Docker would forward IPv6 clients from the bridge gateway's address and hide who they are.
 
 No other containers have host port mappings. All inter-container communication uses Docker DNS (service names as hostnames on shared networks).
 

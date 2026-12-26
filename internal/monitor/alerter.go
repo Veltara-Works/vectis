@@ -98,6 +98,7 @@ func NewAlerter(alerts *repository.AlertRepo, emailCfg config.AlertEmailConfig, 
 	if emailCfg.Enabled && len(emailCfg.Recipients) == 0 {
 		logger.Warn("email alerts enabled but alerts.email.recipients is empty — email delivery disabled until set")
 	}
+	emailCfg.SMTPHost = internalSMTPHost(emailCfg.SMTPHost)
 	return &Alerter{
 		alerts:     alerts,
 		emailCfg:   emailCfg,
@@ -105,6 +106,17 @@ func NewAlerter(alerts *repository.AlertRepo, emailCfg config.AlertEmailConfig, 
 		hostname:   hostname,
 		logger:     logger,
 	}
+}
+
+// internalSMTPHost moves an smtp_host naming the bundled Postfix's port 25 to its
+// internal listener. Port 25 refuses to relay, so alerts to an outside address
+// would otherwise stop on installs configured before that change.
+func internalSMTPHost(addr string) string {
+	switch strings.ToLower(strings.TrimSpace(addr)) {
+	case "vectis-postfix:25", "postfix:25":
+		return "vectis-postfix:10587"
+	}
+	return addr
 }
 
 // emailReady reports whether email delivery has a chance of succeeding.

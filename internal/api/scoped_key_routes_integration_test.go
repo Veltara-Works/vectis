@@ -1,0 +1,174 @@
+//go:build integration
+
+package api_test
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/Veltara-Works/vectis/internal/auth"
+	"github.com/Veltara-Works/vectis/internal/repository"
+)
+
+func mintKey(t *testing.T, env *testEnv, scope []string) (raw, id string) {
+	t.Helper()
+	raw, hash, prefix, err := auth.GenerateAPIKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := repository.NewAPIKeyRepo(env.pool).Create(context.Background(), repository.APIKeyCreate{
+		AdminID: env.adminID, Name: "test", KeyHash: hash, KeyPrefix: prefix,
+		ScopedDomainIDs: scope, RateLimit: 100000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw, k.ID
+}
+
+func seedDomain(t *testing.T, env *testEnv) (id, name string) {
+	t.Helper()
+	name = fmt.Sprintf("scope-%d.example.com", time.Now().UnixNano())
+	d, err := repository.NewDomainRepo(env.pool).Create(context.Background(), repository.DomainCreate{Name: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Registered after setupTestEnv's pool.Close, so it runs before it.
+	t.Cleanup(func() { env.pool.Exec(context.Background(), "DELETE FROM domains WHERE id = $1", d.ID) })
+	return d.ID, name
+}
+
+// Every authenticated route must either check domain access in its handler (the
+// list below) or refuse a domain-scoped API key. A new route that does neither
+// fails here.
+func TestScopedAPIKey_RefusedOnEveryPlatformRoute(t *testing.T) {
+	env := setupTestEnv(t)
+	env.cookie = ""
+	domainID, _ := seedDomain(t, env)
+	key, _ := mintKey(t, env, []string{domainID})
+
+	domainAware := []string{
+		"/api/v1/domains/{domainID}", "/api/v1/mailboxes", "/api/v1/aliases", "/api/v1/send",
+		"/api/v1/messages", "/api/v1/api-keys", "/api/v1/webhooks", "/api/v1/tracking/",
+		"/api/v1/abuse/", "/api/v1/analytics", "/api/v1/auth/me",
+	}
+	public := []string{
+		"/api/v1/health", "/api/v1/version", "/api/v1/auth/login", "/api/v1/auth/reset-",
+		"/api/v1/internal/inbound", "/api/v1/admin/license/revoke", "/api/v1/track/",
+		"/api/v1/auth/oidc/providers", "/api/v1/auth/oidc/login", "/api/v1/auth/oidc/callback",
+		"/api/v1/auth/saml/providers", "/api/v1/auth/saml/metadata", "/api/v1/auth/saml/login", "/api/v1/auth/saml/acs",
+	}
+	skip := func(method, route string) bool {
+		if method == http.MethodGet && route == "/api/v1/domains" {
+			return true // filtered by scope in the handler
+		}
+		for _, p := range append(domainAware, public...) {
+			if strings.HasPrefix(route, p) && route != "/api/v1/health/{service}" {
+				return true
+			}
+		}
+		return !strings.HasPrefix(route, "/api/v1/")
+	}
+
+	checked := 0
+	err := chi.Walk(env.handler.(chi.Routes), func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		route = strings.TrimSuffix(strings.ReplaceAll(route, "/*/", "/"), "/")
+		if skip(method, route) {
+			return nil
+		}
+		checked++
+		path := strings.NewReplacer("{", "", "}", "").Replace(route)
+		resp := env.doRequestWithHeader(t, method, path, "{}", "Authorization", "Bearer "+key)
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "API_KEY_DOMAIN_SCOPE") {
+			t.Errorf("%s %s: scoped key got %d %.120s", method, route, resp.StatusCode, body)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked < 50 {
+		t.Fatalf("only %d platform routes checked; is the route walk still working?", checked)
+	}
+	t.Logf("%d platform routes refuse a scoped key", checked)
+
+	// The same key still works for its own domain, and an unscoped one still
+	// reaches platform routes.
+	if resp := env.doRequestWithHeader(t, "GET", "/api/v1/mailboxes?domain_id="+domainID, "", "Authorization", "Bearer "+key); resp.StatusCode != 200 {
+		t.Errorf("scoped key on its own domain: got %d, want 200", resp.StatusCode)
+	}
+	full, _ := mintKey(t, env, nil)
+	if resp := env.doRequestWithHeader(t, "GET", "/api/v1/admins", "", "Authorization", "Bearer "+full); resp.StatusCode != 200 {
+		t.Errorf("unscoped key on /admins: got %d, want 200", resp.StatusCode)
+	}
+}
+
+func TestScopedAPIKey_ManagesOnlyKeysInScope(t *testing.T) {
+	env := setupTestEnv(t)
+	env.cookie = ""
+	d1, _ := seedDomain(t, env)
+	d2, _ := seedDomain(t, env)
+	key, keyID := mintKey(t, env, []string{d1})
+	_, otherID := mintKey(t, env, []string{d2})
+	_, fullID := mintKey(t, env, nil)
+	bearer := "Bearer " + key
+
+	resp := env.doRequestWithHeader(t, "GET", "/api/v1/api-keys", "", "Authorization", bearer)
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), keyID) || strings.Contains(string(body), otherID) || strings.Contains(string(body), fullID) {
+		t.Errorf("scoped key should list only keys in its scope, got %s", body)
+	}
+	for _, id := range []string{otherID, fullID} {
+		if resp := env.doRequestWithHeader(t, "DELETE", "/api/v1/api-keys/"+id, "", "Authorization", bearer); resp.StatusCode != 403 {
+			t.Errorf("revoking a key outside scope: got %d, want 403", resp.StatusCode)
+		}
+	}
+	if resp := env.doRequestWithHeader(t, "DELETE", "/api/v1/api-keys/"+keyID, "", "Authorization", bearer); resp.StatusCode != 200 {
+		t.Errorf("revoking itself: got %d, want 200", resp.StatusCode)
+	}
+}
+
+// A mailbox name must never reach outside its domain's folder, at creation or,
+// for a row that predates the check, at deletion.
+func TestMailboxName_CannotEscapeDomainFolder(t *testing.T) {
+	env := setupTestEnv(t)
+	domainID, _ := seedDomain(t, env)
+	_, victim := seedDomain(t, env)
+
+	for _, lp := range []string{"..", "../" + victim + "/bob"} {
+		resp := env.doRequest(t, "POST", "/api/v1/mailboxes",
+			fmt.Sprintf(`{"domain_id":%q,"local_part":%q,"password":"long-enough-pw"}`, domainID, lp))
+		if resp.StatusCode != 400 {
+			t.Errorf("create %q: got %d, want 400", lp, resp.StatusCode)
+		}
+	}
+
+	victimDir := filepath.Join("/var/vectis/mail", victim, "bob")
+	if err := os.MkdirAll(victimDir, 0700); err != nil {
+		t.Skipf("cannot create %s: %v", victimDir, err)
+	}
+	t.Cleanup(func() { os.RemoveAll(filepath.Join("/var/vectis/mail", victim)) })
+	mb, err := repository.NewMailboxRepo(env.pool).Create(context.Background(), repository.MailboxCreate{
+		DomainID: domainID, LocalPart: "../" + victim + "/bob", PasswordHash: "x",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := env.doRequestWithHeader(t, "DELETE", "/api/v1/mailboxes/"+mb.ID, "", "X-Confirm-Delete", "true")
+	if resp.StatusCode != 200 {
+		t.Errorf("delete old unsafe row: got %d, want 200", resp.StatusCode)
+	}
+	if _, err := os.Stat(victimDir); err != nil {
+		t.Errorf("another domain's mail was deleted: %v", err)
+	}
+}

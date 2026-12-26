@@ -111,7 +111,7 @@ func (s *Server) handleSCIMCreateUser(w http.ResponseWriter, r *http.Request) {
 		scim.WriteError(w, http.StatusBadRequest, "invalidValue", err.Error())
 		return
 	}
-	if !validLocalPartRe.MatchString(localPart) || len(localPart) > 64 {
+	if !validLocalPart(localPart) {
 		scim.WriteError(w, http.StatusBadRequest, "invalidValue", "Invalid local part in userName")
 		return
 	}

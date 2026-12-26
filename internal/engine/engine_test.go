@@ -153,7 +153,7 @@ func TestPostfixMasterCFSubmissionPolicy(t *testing.T) {
 		t.Errorf("smtp (port 25) service must set -o smtpd_sasl_auth_enable=no\n%s", masterCF)
 	}
 	// The only other AUTH-less listener is the unpublished internal send-API one
-	// (10587, #227), which trusts mynetworks exactly as :25 does.
+	// (10587, #227), the only one that relays for mynetworks.
 	if n := strings.Count(masterCF, "-o smtpd_sasl_auth_enable=no"); n != 2 {
 		t.Errorf("smtpd_sasl_auth_enable=no count = %d, want 2 (port 25 + internal 10587 only)", n)
 	}

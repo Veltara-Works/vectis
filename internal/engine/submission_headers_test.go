@@ -188,6 +188,35 @@ func TestInternalSubmissionListener(t *testing.T) {
 	}
 }
 
+// Port 25 must not relay for any client address, and must not be published on
+// IPv6: Docker hands IPv6 clients to Postfix with the bridge gateway's address,
+// which is inside mynetworks, so either one alone made an open relay.
+func TestPort25IsNotARelay(t *testing.T) {
+	master, _, compose := renderPostfixFiles(t, nil)
+	opts := masterService(master, "smtp      inet")
+	want := map[string]bool{
+		"smtpd_relay_restrictions=reject_unauth_destination":                                     false,
+		"smtpd_recipient_restrictions=reject_unauth_destination,reject_unknown_recipient_domain": false,
+	}
+	for _, o := range opts {
+		if _, ok := want[o]; ok {
+			want[o] = true
+		}
+		if strings.Contains(o, "permit_mynetworks") {
+			t.Errorf("port 25 trusts client addresses: -o %s", o)
+		}
+	}
+	for o, found := range want {
+		if !found {
+			t.Errorf("port 25 is missing -o %s (has %v)", o, opts)
+		}
+	}
+	postfix := serviceBlock(compose, "postfix")
+	if !strings.Contains(postfix, `- "0.0.0.0:25:25"`) || strings.Contains(postfix, `- "25:25"`) {
+		t.Error("port 25 must be published on IPv4 only")
+	}
+}
+
 // With stripping disabled the listener still exists (the API always submits on
 // it) but uses the default cleanup service, exactly like submission/smtps.
 func TestInternalSubmissionListener_StripDisabled(t *testing.T) {

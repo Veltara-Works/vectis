@@ -206,7 +206,10 @@ services:
     # count and per-process RAM stay aligned.
     mem_limit: {{ .Resources.PostfixMemLimit }}
     ports:
-      - "25:25"
+      # IPv4 only. vectis-mail has no IPv6, so Docker proxies a connection to
+      # [::]:25 from the bridge gateway: Postfix and rspamd would see an outside
+      # server as an internal address and trust it.
+      - "0.0.0.0:25:25"
       - "465:465"
       - "587:587"
     volumes:

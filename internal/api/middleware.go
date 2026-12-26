@@ -357,9 +357,34 @@ func requireRole(roles ...string) func(http.Handler) http.Handler {
 	}
 }
 
-// requireSuperAdmin is a convenience wrapper for requireRole(auth.RoleSuperAdmin).
+// requireSuperAdmin restricts access to super_admin. These routes act on the
+// whole server, so a domain-scoped API key is refused even when a super_admin
+// owns it: otherwise a one-domain key could create admins or restore backups.
 func requireSuperAdmin() func(http.Handler) http.Handler {
-	return requireRole(auth.RoleSuperAdmin)
+	role := requireRole(auth.RoleSuperAdmin)
+	return func(next http.Handler) http.Handler {
+		return role(requireUnscoped(next))
+	}
+}
+
+// isScopedAPIKey reports whether the request uses a domain-scoped API key.
+func isScopedAPIKey(ctx context.Context) bool {
+	scope, isKey := getAPIKeyScope(ctx)
+	return isKey && len(scope) > 0
+}
+
+// requireUnscoped refuses domain-scoped API keys. It guards routes that aren't
+// about one domain, where no canAccessDomain check applies: platform settings
+// and the key owner's own account.
+func requireUnscoped(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isScopedAPIKey(r.Context()) {
+			respondError(w, r, http.StatusForbidden, "API_KEY_DOMAIN_SCOPE",
+				"This API key is limited to specific domains and cannot be used here")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // requireAdminOrAbove restricts access to admin and super_admin roles.

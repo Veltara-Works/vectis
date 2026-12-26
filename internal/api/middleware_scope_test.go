@@ -228,3 +228,44 @@ func TestRequireDomainAccess(t *testing.T) {
 		})
 	}
 }
+
+// A domain-scoped key must not reach super_admin routes, whoever owns it.
+func TestRequireSuperAdmin_RefusesScopedKey(t *testing.T) {
+	cases := []struct {
+		name     string
+		role     string
+		keyScope []string // nil = session
+		want     int
+	}{
+		{"session super_admin", auth.RoleSuperAdmin, nil, http.StatusOK},
+		{"unscoped key super_admin", auth.RoleSuperAdmin, []string{}, http.StatusOK},
+		{"scoped key super_admin", auth.RoleSuperAdmin, []string{"d1"}, http.StatusForbidden},
+		{"session admin", auth.RoleAdmin, nil, http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := requireSuperAdmin()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/admins", nil).WithContext(scopeCtx(tc.role, tc.keyScope)))
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.want)
+			}
+		})
+	}
+}
+
+func TestScopeWithin(t *testing.T) {
+	cases := []struct {
+		child, parent []string
+		want          bool
+	}{
+		{[]string{"d1"}, []string{"d1", "d2"}, true},
+		{[]string{"d1", "d3"}, []string{"d1", "d2"}, false},
+		{nil, []string{"d1"}, false}, // all domains
+	}
+	for _, tc := range cases {
+		if got := scopeWithin(tc.child, tc.parent); got != tc.want {
+			t.Errorf("scopeWithin(%v, %v) = %v, want %v", tc.child, tc.parent, got, tc.want)
+		}
+	}
+}

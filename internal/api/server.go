@@ -1135,25 +1135,26 @@ func (s *Server) buildRouter() chi.Router {
 			// only authenticated cookie requests reach it; skips Bearer/API-key.
 			r.Use(s.csrfProtect)
 
-			// Auth management — all authenticated roles.
+			// Auth management — all authenticated roles. Domain-scoped API keys
+			// can't manage their owner's account (requireUnscoped).
 			r.Get("/auth/me", s.handleMe)
-			r.Post("/auth/logout", s.handleLogout)
-			r.Post("/auth/logout-all", s.handleLogoutAll)
-			r.Get("/auth/sessions", s.handleListSessions)
-			r.Delete("/auth/sessions/{sessionID}", s.handleDeleteSession)
+			r.With(requireUnscoped).Post("/auth/logout", s.handleLogout)
+			r.With(requireUnscoped).Post("/auth/logout-all", s.handleLogoutAll)
+			r.With(requireUnscoped).Get("/auth/sessions", s.handleListSessions)
+			r.With(requireUnscoped).Delete("/auth/sessions/{sessionID}", s.handleDeleteSession)
 
 			// TOTP MFA — all authenticated roles.
-			r.Post("/auth/totp/setup", s.handleTOTPSetup)
-			r.Post("/auth/totp/verify", s.handleTOTPVerify)
-			r.Delete("/auth/totp", s.handleTOTPDisable)
+			r.With(requireUnscoped).Post("/auth/totp/setup", s.handleTOTPSetup)
+			r.With(requireUnscoped).Post("/auth/totp/verify", s.handleTOTPVerify)
+			r.With(requireUnscoped).Delete("/auth/totp", s.handleTOTPDisable)
 
 			// OIDC management — all authenticated roles.
-			r.Delete("/auth/oidc/disconnect", s.handleOIDCDisconnect)
-			r.Post("/auth/saml/disconnect", s.handleSAMLDisconnect)
+			r.With(requireUnscoped).Delete("/auth/oidc/disconnect", s.handleOIDCDisconnect)
+			r.With(requireUnscoped).Post("/auth/saml/disconnect", s.handleSAMLDisconnect)
 
 			// Domains collection — list + create (all roles; scoping in handler).
 			r.Get("/domains", s.handleListDomains)
-			r.With(requireAdminOrAbove()).Post("/domains", s.handleCreateDomain)
+			r.With(requireAdminOrAbove(), requireUnscoped).Post("/domains", s.handleCreateDomain)
 
 			// Domain-scoped subtree. requireDomainAccess is the single R1 choke
 			// point: every /domains/{domainID}/... route — current and future —
@@ -1207,7 +1208,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Delete("/aliases/{aliasID}", s.handleDeleteAlias)
 
 			// Admins — super_admin only for mutations.
-			r.Get("/admins", s.handleListAdmins)
+			r.With(requireUnscoped).Get("/admins", s.handleListAdmins)
 			r.With(requireSuperAdmin()).Post("/admins", s.handleCreateAdmin)
 			r.With(requireSuperAdmin()).Patch("/admins/{adminID}", s.handleUpdateAdmin)
 			r.With(requireSuperAdmin()).Delete("/admins/{adminID}", s.handleDeleteAdmin)
@@ -1220,7 +1221,8 @@ func (s *Server) buildRouter() chi.Router {
 			r.Get("/messages", s.handleListMessages)
 			r.Get("/messages/{messageID}", s.handleGetMessage)
 
-			// API keys — all roles can manage their own keys.
+			// API keys — all roles can manage their own keys. A domain-scoped key
+			// is limited to its owner's keys within its scope (in the handlers).
 			r.Get("/api-keys", s.handleListAPIKeys)
 			r.Post("/api-keys", s.handleCreateAPIKey)
 			r.Delete("/api-keys/{keyID}", s.handleRevokeAPIKey)
