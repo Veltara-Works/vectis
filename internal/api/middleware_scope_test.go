@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -240,6 +241,7 @@ func TestRequireSuperAdmin_RefusesScopedKey(t *testing.T) {
 		{"session super_admin", auth.RoleSuperAdmin, nil, http.StatusOK},
 		{"unscoped key super_admin", auth.RoleSuperAdmin, []string{}, http.StatusOK},
 		{"scoped key super_admin", auth.RoleSuperAdmin, []string{"d1"}, http.StatusForbidden},
+		{"scoped key admin", auth.RoleAdmin, []string{"d1"}, http.StatusForbidden},
 		{"session admin", auth.RoleAdmin, nil, http.StatusForbidden},
 	}
 	for _, tc := range cases {
@@ -249,6 +251,10 @@ func TestRequireSuperAdmin_RefusesScopedKey(t *testing.T) {
 			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/admins", nil).WithContext(scopeCtx(tc.role, tc.keyScope)))
 			if rec.Code != tc.want {
 				t.Fatalf("status = %d, want %d", rec.Code, tc.want)
+			}
+			// The scope error comes first, whatever role the owner has.
+			if got := strings.Contains(rec.Body.String(), "API_KEY_DOMAIN_SCOPE"); got != (len(tc.keyScope) > 0) {
+				t.Errorf("scope error = %v, body %s", got, rec.Body.String())
 			}
 		})
 	}

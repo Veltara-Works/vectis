@@ -363,7 +363,7 @@ func requireRole(roles ...string) func(http.Handler) http.Handler {
 func requireSuperAdmin() func(http.Handler) http.Handler {
 	role := requireRole(auth.RoleSuperAdmin)
 	return func(next http.Handler) http.Handler {
-		return role(requireUnscoped(next))
+		return requireUnscoped(role(next))
 	}
 }
 

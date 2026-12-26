@@ -1154,7 +1154,7 @@ func (s *Server) buildRouter() chi.Router {
 
 			// Domains collection — list + create (all roles; scoping in handler).
 			r.Get("/domains", s.handleListDomains)
-			r.With(requireAdminOrAbove(), requireUnscoped).Post("/domains", s.handleCreateDomain)
+			r.With(requireUnscoped, requireAdminOrAbove()).Post("/domains", s.handleCreateDomain)
 
 			// Domain-scoped subtree. requireDomainAccess is the single R1 choke
 			// point: every /domains/{domainID}/... route — current and future —
