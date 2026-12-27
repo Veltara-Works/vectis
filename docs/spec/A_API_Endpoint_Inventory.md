@@ -176,7 +176,7 @@ Spam-list field-level extensions to `PATCH /domains/{domainID}` (`spam_threshold
 
 ### Free-tier caps (Pro lifts)
 
-- Free: max 3 domains; max 25 mailboxes per domain (enforced in `handleCreateDomain` / `handleCreateMailbox`).
+- Free: max 3 domains; max 25 mailboxes per domain (enforced in `handleCreateDomain` / `handleCreateMailbox`). The 25 is applied when a mailbox is created and never stored in the domain's `max_mailboxes`, so an upgrade lifts it.
 - Pro: unlimited.
 - Existing resources are NOT retroactively suspended on Pro→Free downgrade — only new creations past the cap are blocked.
 

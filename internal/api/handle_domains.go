@@ -237,10 +237,11 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Free-tier resource cap: 3 domains max, 25 mailboxes per domain default.
-	// Per pricing.astro Starter promise. Pro/Enterprise are uncapped here.
-	// Existing domains on a customer who downgrades Pro→Free are NOT
-	// retroactively deleted; this only blocks NEW domain creation past 3.
+	// Free-tier resource cap: 3 domains max. Per pricing.astro Starter promise.
+	// Pro/Enterprise are uncapped here. Existing domains on a customer who
+	// downgrades Pro→Free are NOT retroactively deleted; this only blocks NEW
+	// domain creation past 3. The 25-mailbox cap is not stored on the domain:
+	// handleCreateMailbox applies it by tier, so it ends with an upgrade.
 	var spamOK, rejectOK bool
 	req.SpamThreshold, spamOK = normalizeThreshold(req.SpamThreshold)
 	req.RejectThreshold, rejectOK = normalizeThreshold(req.RejectThreshold)
@@ -254,7 +255,6 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 			"spam_threshold, reject_threshold and greylist_enabled require a Pro license (advanced_spam)")
 		return
 	}
-	maxMailboxes := req.MaxMailboxes
 	if tier == validonx.TierFree {
 		count, countErr := s.domains.Count(r.Context(), nil)
 		if countErr != nil {
@@ -267,11 +267,6 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 				"Starter plan allows up to 3 domains. Upgrade to Pro for unlimited domains.")
 			return
 		}
-		// Default mailbox cap to 25 for Free if caller didn't specify a tighter limit.
-		if maxMailboxes == nil {
-			defaultCap := 25
-			maxMailboxes = &defaultCap
-		}
 	}
 
 	domain, err := s.domains.Create(r.Context(), repository.DomainCreate{
@@ -279,7 +274,7 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 		SpamThreshold:   req.SpamThreshold,
 		RejectThreshold: req.RejectThreshold,
 		GreylistEnabled: req.GreylistEnabled,
-		MaxMailboxes:    maxMailboxes,
+		MaxMailboxes:    req.MaxMailboxes,
 	})
 	if err != nil {
 		s.logger.Error("create domain failed", "error", err)

@@ -327,6 +327,65 @@ func TestDomainCRUD(t *testing.T) {
 	}
 }
 
+// The Starter limit of 25 mailboxes must end when the customer upgrades, also on
+// domains created before the upgrade.
+func TestMailboxCap_EndsWithUpgrade(t *testing.T) {
+	env := setupTestEnv(t)
+	deactivateLicense(t, env)
+	// Not createDomainForTest, which creates the domain on Pro.
+	resp := env.doRequest(t, "POST", "/api/v1/domains", fmt.Sprintf(`{"name":"cap-%d.example.com"}`, time.Now().UnixNano()))
+	created := parseBody(t, resp)
+	if resp.StatusCode != 201 {
+		t.Fatalf("create domain on Starter: %d %v", resp.StatusCode, created["error"])
+	}
+	domain := created["data"].(map[string]any)["domain"].(map[string]any)
+	domainID := domain["id"].(string)
+	if v, stored := domain["max_mailboxes"]; stored {
+		t.Errorf("the Starter limit was stored on the domain: %v", v)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() {
+		deactivateLicense(t, env)
+		if _, err := env.pool.Exec(ctx, `DELETE FROM mailboxes WHERE domain_id = $1`, domainID); err != nil {
+			t.Error(err)
+		}
+		env.doRequest(t, "DELETE", "/api/v1/domains/"+domainID, "").Body.Close()
+	})
+
+	mailboxes := repository.NewMailboxRepo(env.pool)
+	for i := range 25 {
+		if _, err := mailboxes.Create(ctx, repository.MailboxCreate{DomainID: domainID, LocalPart: fmt.Sprintf("user%d", i), PasswordHash: "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add := func() (int, any) {
+		resp := env.doRequest(t, "POST", "/api/v1/mailboxes",
+			fmt.Sprintf(`{"domain_id":"%s","local_part":"one-more","password":"TestPass123"}`, domainID))
+		body := parseBody(t, resp)
+		errObj, _ := body["error"].(map[string]any)
+		return resp.StatusCode, errObj["code"]
+	}
+
+	if status, code := add(); status != 403 || code != "LIMIT_EXCEEDED" {
+		t.Errorf("26th mailbox on Starter: got %d %v, want 403 LIMIT_EXCEEDED", status, code)
+	}
+	pro := activateLicenseWithFeatures(t, env, "basic_mail", "analytics")
+	defer pro.Close()
+	if status, code := add(); status != 201 {
+		t.Errorf("26th mailbox after upgrading: got %d %v, want 201", status, code)
+	}
+
+	// A limit the operator sets still applies on Pro.
+	resp = env.doRequest(t, "PATCH", "/api/v1/domains/"+domainID, `{"max_mailboxes":26}`)
+	resp.Body.Close()
+	resp = env.doRequest(t, "POST", "/api/v1/mailboxes",
+		fmt.Sprintf(`{"domain_id":"%s","local_part":"too-many","password":"TestPass123"}`, domainID))
+	body := parseBody(t, resp)
+	if errObj, _ := body["error"].(map[string]any); resp.StatusCode != 403 || errObj["code"] != "MAILBOX_LIMIT_REACHED" {
+		t.Errorf("over the operator's limit on Pro: got %d %v, want 403 MAILBOX_LIMIT_REACHED", resp.StatusCode, body["error"])
+	}
+}
+
 func TestDomainDeleteWithMailboxes(t *testing.T) {
 	env := setupTestEnv(t)
 	domainName := fmt.Sprintf("del-test-%d.example.com", time.Now().UnixNano())

@@ -45,7 +45,7 @@ CREATE INDEX idx_domains_name ON domains(name);
 - `dkim_selector`: Recommended convention is date-based (e.g., `202603`) for clean rotation with overlapping validity periods. Default `default` for initial setup simplicity.
 - `dkim_key_path`: Points to private key file under `/var/vectis/dkim/<domain>/`. NULL means DKIM keys have not been generated yet.
 - `spam_threshold`: **Deprecated (Migration 000024).** It was stored and settable but never rendered into the Rspamd config, so it never had any effect. It is kept unchanged only so a pre-v0.1.50 API serving during an upgrade can still read it, and will be dropped in a later release. The working per-domain override is `spam_threshold_override` (B.22), exposed in the API as `spam_threshold`.
-- `max_mailboxes`: NULL = unlimited. Useful for hosting providers or licence-based limits.
+- `max_mailboxes`: NULL = unlimited. A limit the operator chose for this domain. The Starter limit of 25 is not stored here (see Migration 000029 in B.22).
 
 ---
 
@@ -861,6 +861,10 @@ An RBL lookup has three outcomes, not two. `unknown` covers a list refusing the 
 Extra headers removed from mail this domain sends (#231), Pro (`advanced_spam`). The list is **added to** the host-wide `postfix.strip_submission_extra_headers` (config.yaml), which Postfix's submission cleanup still applies to every sender. Rendered into `rspamd/maps/strip_headers.map` (one line per active domain with a list) and applied by the `VECTIS_STRIP_SUBMISSION_HEADERS` rspamd rule to outbound mail only (authenticated user or local address, the same test rspamd's DKIM signing uses), keyed on the envelope sender domain. Postfix can't do this per domain because `header_checks` bind to a cleanup service shared by every sender.
 
 Names are validated before they are stored, by the same rules as the host-wide list (`config.ValidateStripHeaders`): letters, digits, `-` and `_` only, and never a header covered by the DKIM signature, because removal happens after signing. The API de-duplicates case-insensitively, caps the list at 20, and stores `[]` as NULL. Expand only: the previous release's API never selects the column.
+
+### domains — max_mailboxes clean-up (Migration 000029)
+
+Data only, no schema change. Until v0.1.70 a domain created on Starter was stored with `max_mailboxes = 25`, which went on applying after an upgrade to Pro. The API no longer stores it, and this migration sets those rows to NULL. A 25 is kept when the audit log shows it was chosen: set in a later update, or given to `vectis domain add` (which isn't logged, and never fills in a limit). A domain older than the audit log (90 days by default) is taken to have the automatic value.
 
 ---
 
