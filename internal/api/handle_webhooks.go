@@ -154,12 +154,20 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Domain access check if scoped.
-	if req.DomainID != nil && *req.DomainID != "" {
+	// A webhook without a domain covers all domains, so it takes a caller with
+	// access to all of them.
+	if req.DomainID != nil && *req.DomainID == "" {
+		req.DomainID = nil
+	}
+	if req.DomainID != nil {
 		if !s.canAccessDomain(r.Context(), *req.DomainID) {
 			respondError(w, r, http.StatusForbidden, "FORBIDDEN", "You do not have access to this domain")
 			return
 		}
+	} else if _, unrestricted := s.domainFilter(r.Context()); !unrestricted {
+		respondError(w, r, http.StatusForbidden, "API_KEY_DOMAIN_SCOPE",
+			"This API key is limited to specific domains. Set domain_id to one of them.")
+		return
 	}
 
 	// Generate signing secret. A crypto/rand failure must abort, not silently

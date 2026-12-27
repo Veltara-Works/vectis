@@ -172,3 +172,40 @@ func TestMailboxName_CannotEscapeDomainFolder(t *testing.T) {
 		t.Errorf("another domain's mail was deleted: %v", err)
 	}
 }
+
+// A webhook without a domain covers all domains, so a scoped key has to name one
+// of its own.
+func TestScopedAPIKey_NoServerWideWebhook(t *testing.T) {
+	env := setupTestEnv(t)
+	env.cookie = ""
+	own, _ := seedDomain(t, env)
+	other, _ := seedDomain(t, env)
+	scoped, _ := mintKey(t, env, []string{own})
+	full, _ := mintKey(t, env, nil)
+	t.Cleanup(func() {
+		if _, err := env.pool.Exec(context.Background(), `DELETE FROM webhooks WHERE created_by = $1`, env.adminID); err != nil {
+			t.Error(err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name, key, domain string
+		status            int
+		code              any
+	}{
+		{"scoped key, no domain", scoped, "", 403, "API_KEY_DOMAIN_SCOPE"},
+		{"scoped key, null domain", scoped, `,"domain_id":null`, 403, "API_KEY_DOMAIN_SCOPE"},
+		{"scoped key, empty domain", scoped, `,"domain_id":""`, 403, "API_KEY_DOMAIN_SCOPE"},
+		{"scoped key, someone else's domain", scoped, `,"domain_id":"` + other + `"`, 403, "FORBIDDEN"},
+		{"scoped key, its own domain", scoped, `,"domain_id":"` + own + `"`, 201, nil},
+		{"unscoped key, no domain", full, "", 201, nil},
+		{"unscoped key, empty domain", full, `,"domain_id":""`, 201, nil},
+	} {
+		body := `{"url":"https://93.184.216.34/hook","events":["mail.received.full"]` + tc.domain + `}`
+		resp := env.doRequestWithHeader(t, "POST", "/api/v1/webhooks", body, "Authorization", "Bearer "+tc.key)
+		errObj, _ := parseBody(t, resp)["error"].(map[string]any)
+		if resp.StatusCode != tc.status || errObj["code"] != tc.code {
+			t.Errorf("%s: got %d %v, want %d %v", tc.name, resp.StatusCode, errObj["code"], tc.status, tc.code)
+		}
+	}
+}
