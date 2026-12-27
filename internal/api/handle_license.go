@@ -268,12 +268,12 @@ func (s *Server) handleSetLicense(w http.ResponseWriter, r *http.Request) {
 
 	if !merged.IsConfigured() {
 		respondError(w, r, http.StatusBadRequest, "INCOMPLETE_LICENSE",
-			"License requires at least base_url + service_key. Paste both from your ValidonX subscription details.")
+			"Service Key is required. Paste it from your welcome email.")
 		return
 	}
 	if merged.LicenseKey == "" {
 		respondError(w, r, http.StatusBadRequest, "MISSING_LICENSE_KEY",
-			"License key is required. Paste the 'Subscription License' string (VLDX-...) from your ValidonX dashboard.")
+			"License Key is required. Paste the key that starts with VLDX- from your welcome email.")
 		return
 	}
 	// tenant_id is required because ValidonX never returns it on the wire
@@ -285,7 +285,7 @@ func (s *Server) handleSetLicense(w http.ResponseWriter, r *http.Request) {
 	// report tier=free. See project_license_first_time_from_free.md.
 	if merged.TenantID == "" {
 		respondError(w, r, http.StatusBadRequest, "MISSING_TENANT_ID",
-			"Tenant ID is required. Paste the tenant_id from your ValidonX Overview tab.")
+			"Tenant ID is required. Paste it from your welcome email.")
 		return
 	}
 

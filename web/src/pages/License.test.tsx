@@ -184,4 +184,25 @@ describe('LicensePage — in-product Buy Pro flow (v0.1.14)', () => {
     expect(screen.getByPlaceholderText('vx_...')).toBeInTheDocument()
     expect(screen.getByPlaceholderText('your-tenant-code')).toBeInTheDocument()
   })
+
+  it('points to the welcome email for the keys, not to a ValidonX account', async () => {
+    const { container } = renderAt('/admin/license')
+    fireEvent.click(await screen.findByRole('button', { name: /Already purchased\? Paste credentials/i }))
+    expect(container).toHaveTextContent('Paste the three keys from your welcome email')
+    expect(container).not.toHaveTextContent(/ValidonX dashboard|ValidonX →/)
+  })
+
+  it('says how to enter new keys when Pro has ended, and only then', async () => {
+    const hint = /click Remove license first/
+    mockApi.getLicense.mockResolvedValue({ ...freeState, configured: true, status: 'canceled' })
+    const ended = renderAt('/admin/license')
+    await screen.findByRole('button', { name: 'Remove license' })
+    expect(ended.container).toHaveTextContent(hint)
+    ended.unmount()
+
+    mockApi.getLicense.mockResolvedValue({ ...freeState, configured: true, tier: 'pro', status: 'active' })
+    const active = renderAt('/admin/license')
+    await screen.findByRole('button', { name: 'Remove license' })
+    expect(active.container).not.toHaveTextContent(hint)
+  })
 })

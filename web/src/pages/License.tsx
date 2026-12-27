@@ -61,7 +61,7 @@ export default function LicensePage() {
   const [upgrading, setUpgrading] = useState(false)
 
   // Form fields. license_key + service_key + tenant_id are the three
-  // required values customers paste from their ValidonX dashboard.
+  // required values customers paste from their welcome email.
   // tenant_id is required because ValidonX never returns it on the wire
   // (path-2 ADR-041 — tenant is bound to the API key on their side); the
   // server cannot derive it. Subscription ID, base URL, and server ID
@@ -246,6 +246,12 @@ export default function LicensePage() {
                 Last verified with ValidonX: {new Date(state.last_check_at).toLocaleString()}
               </p>
             )}
+            {state.tier === 'free' && state.status && (
+              <p className="text-muted">
+                Pro isn't active on this license. To subscribe again, or to paste
+                the keys from a new subscription, click <strong>Remove license</strong> first.
+              </p>
+            )}
             <div style={{ display: 'flex', gap: '0.5rem', marginTop: '1rem' }}>
               <button className="btn" onClick={handleRevalidate} disabled={submitting || removing}>
                 {submitting ? 'Re-validating...' : 'Re-validate now'}
@@ -341,10 +347,9 @@ export default function LicensePage() {
         <div className="card">
           <h3 className="mb-1">Activate Pro</h3>
           <p className="text-muted mb-1">
-            Paste the three keys from your <strong>activation email</strong>{' '}
-            (sent the moment checkout completes). They're also in your ValidonX
-            dashboard if you need them again. Pro unlocks immediately — no
-            restart.
+            Paste the three keys from your <strong>welcome email</strong>{' '}
+            (sent the moment checkout completes). Keep that email: the Service
+            Key isn't shown anywhere else. Pro unlocks immediately — no restart.
           </p>
           <form onSubmit={handleActivate} autoComplete="off">
             <div className="form-group">
@@ -360,7 +365,7 @@ export default function LicensePage() {
                 autoComplete="off"
                 required
               />
-              <div id="license_key_hint" className="field-hint">Labelled "License Key" in your email · ValidonX &rarr; Licenses ("Subscription License").</div>
+              <div id="license_key_hint" className="field-hint">Labelled "License Key" in your email.</div>
             </div>
 
             <div className="form-group">
@@ -377,7 +382,7 @@ export default function LicensePage() {
                 autoComplete="off"
                 required
               />
-              <div id="service_key_hint" className="field-hint">Labelled "Service Key" in your email · ValidonX &rarr; API Keys.</div>
+              <div id="service_key_hint" className="field-hint">Labelled "Service Key" in your email.</div>
             </div>
 
             <div className="form-group">
@@ -393,7 +398,7 @@ export default function LicensePage() {
                 autoComplete="off"
                 required
               />
-              <div id="tenant_id_hint" className="field-hint">Labelled "Tenant ID" in your email · ValidonX &rarr; Overview (tenant code).</div>
+              <div id="tenant_id_hint" className="field-hint">Labelled "Tenant ID" in your email.</div>
             </div>
 
             <details className="advanced-fields">
@@ -439,7 +444,7 @@ export default function LicensePage() {
                   aria-describedby="server_id_hint"
                   autoComplete="off"
                 />
-                <div id="server_id_hint" className="field-hint">Optional label that identifies this install in your ValidonX dashboard and telemetry (e.g. "mail-prod-syd"). Audit/display only — leave blank if unsure.</div>
+                <div id="server_id_hint" className="field-hint">Optional label for this install (e.g. "mail-prod-syd"). Audit/display only — leave blank if unsure.</div>
               </div>
             </details>
 

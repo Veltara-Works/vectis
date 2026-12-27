@@ -126,8 +126,8 @@ bypass" bug was fixed in v0.1.6 and is guarded by
 ## Self-hosting and ValidonX
 
 ValidonX is currently a hosted service operated by Veltara Works. Subscribers
-get a license key at checkout and paste it into the Admin UI's License page.
-Operators running Vectis Mail purely on the Starter tier don't need to
+get three keys by email after checkout and paste them into the Admin UI's
+License page. Operators running Vectis Mail purely on the Starter tier don't need to
 configure ValidonX at all — the gate refuses non-Starter features without it.
 
 If you're interested in fully air-gapped or self-hosted licensing, get in
