@@ -328,7 +328,7 @@ func TestDomainCRUD(t *testing.T) {
 }
 
 // The Starter limit of 25 mailboxes must end when the customer upgrades, also on
-// domains created before the upgrade.
+// domains created before the upgrade, and come back after a downgrade.
 func TestMailboxCap_EndsWithUpgrade(t *testing.T) {
 	env := setupTestEnv(t)
 	deactivateLicense(t, env)
@@ -358,31 +358,43 @@ func TestMailboxCap_EndsWithUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	add := func() (int, any) {
+	add := func(localPart string) (int, any) {
+		t.Helper()
 		resp := env.doRequest(t, "POST", "/api/v1/mailboxes",
-			fmt.Sprintf(`{"domain_id":"%s","local_part":"one-more","password":"TestPass123"}`, domainID))
+			fmt.Sprintf(`{"domain_id":"%s","local_part":"%s","password":"TestPass123"}`, domainID, localPart))
 		body := parseBody(t, resp)
 		errObj, _ := body["error"].(map[string]any)
 		return resp.StatusCode, errObj["code"]
 	}
+	setLimit := func(n int) {
+		t.Helper()
+		resp := env.doRequest(t, "PATCH", "/api/v1/domains/"+domainID, fmt.Sprintf(`{"max_mailboxes":%d}`, n))
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("set the domain's limit to %d: got %d", n, resp.StatusCode)
+		}
+	}
 
-	if status, code := add(); status != 403 || code != "LIMIT_EXCEEDED" {
+	if status, code := add("one-more"); status != 403 || code != "LIMIT_EXCEEDED" {
 		t.Errorf("26th mailbox on Starter: got %d %v, want 403 LIMIT_EXCEEDED", status, code)
 	}
 	pro := activateLicenseWithFeatures(t, env, "basic_mail", "analytics")
 	defer pro.Close()
-	if status, code := add(); status != 201 {
+	if status, code := add("one-more"); status != 201 {
 		t.Errorf("26th mailbox after upgrading: got %d %v, want 201", status, code)
 	}
 
 	// A limit the operator sets still applies on Pro.
-	resp = env.doRequest(t, "PATCH", "/api/v1/domains/"+domainID, `{"max_mailboxes":26}`)
-	resp.Body.Close()
-	resp = env.doRequest(t, "POST", "/api/v1/mailboxes",
-		fmt.Sprintf(`{"domain_id":"%s","local_part":"too-many","password":"TestPass123"}`, domainID))
-	body := parseBody(t, resp)
-	if errObj, _ := body["error"].(map[string]any); resp.StatusCode != 403 || errObj["code"] != "MAILBOX_LIMIT_REACHED" {
-		t.Errorf("over the operator's limit on Pro: got %d %v, want 403 MAILBOX_LIMIT_REACHED", resp.StatusCode, body["error"])
+	setLimit(26)
+	if status, code := add("too-many"); status != 403 || code != "MAILBOX_LIMIT_REACHED" {
+		t.Errorf("over the operator's limit on Pro: got %d %v, want 403 MAILBOX_LIMIT_REACHED", status, code)
+	}
+
+	// After a downgrade the Starter limit is back, whatever the domain allows.
+	setLimit(100)
+	deactivateLicense(t, env)
+	if status, code := add("after-downgrade"); status != 403 || code != "LIMIT_EXCEEDED" {
+		t.Errorf("27th mailbox after a downgrade: got %d %v, want 403 LIMIT_EXCEEDED", status, code)
 	}
 }
 

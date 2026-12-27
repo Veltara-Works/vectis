@@ -864,7 +864,9 @@ Names are validated before they are stored, by the same rules as the host-wide l
 
 ### domains — max_mailboxes clean-up (Migration 000029)
 
-Data only, no schema change. Until v0.1.70 a domain created on Starter was stored with `max_mailboxes = 25`, which went on applying after an upgrade to Pro. The API no longer stores it, and this migration sets those rows to NULL. A 25 is kept when the audit log shows it was chosen: set in a later update, or given to `vectis domain add` (which isn't logged, and never fills in a limit). A domain older than the audit log (90 days by default) is taken to have the automatic value.
+Data only, no schema change. Until v0.1.70 a domain created on Starter was stored with `max_mailboxes = 25`, which went on applying after an upgrade to Pro. The API no longer stores it, and this migration sets those rows to NULL. Each domain it changes gets a `domain.update` audit entry without an admin (`details.migration` = `000029`).
+
+A 25 is kept when the audit log shows it was chosen: set in a later update, or given to `vectis domain add` (which isn't logged, and never fills in a limit). Two kinds of chosen 25 don't show in the log, so they are cleared and have to be set again: one given when the domain was created through the API (the `domain.create` entry only holds the name), and one on a domain older than the log (90 days by default).
 
 ---
 

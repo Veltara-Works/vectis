@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/Veltara-Works/vectis/internal/types"
 )
 
@@ -75,7 +73,9 @@ func TestMigration029(t *testing.T) {
 		log    []entry
 		want   *int
 	}{
+		// A 25 given when creating the domain through the API looks the same.
 		{"created on Starter", limit(25), 10 * day, []entry{created}, nil},
+		{"created on Starter, sends mail", limit(25), 10 * day, []entry{created, {"mail.send", `{"message_id":"<a@x>"}`}}, nil},
 		{"created on Starter, something else changed", limit(25), 10 * day, []entry{created, {"domain.update", `{"active":true}`}}, nil},
 		{"created before the log begins", limit(25), 200 * day, nil, nil},
 		{"limit chosen in an update", limit(25), 10 * day, []entry{created, {"domain.update", `{"max_mailboxes":25}`}}, limit(25)},
@@ -98,11 +98,21 @@ func TestMigration029(t *testing.T) {
 
 	for i, tc := range cases {
 		var got *int
-		if err := tx.QueryRow(ctx, `SELECT max_mailboxes FROM domains WHERE id = $1`, ids[i]).Scan(&got); err != nil && err != pgx.ErrNoRows {
+		var traced int
+		if err := tx.QueryRow(ctx, `SELECT max_mailboxes, (SELECT COUNT(*) FROM audit_log a WHERE a.resource_id = d.id
+			AND a.action = 'domain.update' AND a.admin_id IS NULL AND a.details->>'migration' = '000029')
+			FROM domains d WHERE id = $1`, ids[i]).Scan(&got, &traced); err != nil {
 			t.Fatal(err)
 		}
 		if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
 			t.Errorf("%s: max_mailboxes = %v, want %v", tc.name, show(got), show(tc.want))
+		}
+		wantTraced := 0
+		if tc.stored != nil && tc.want == nil {
+			wantTraced = 1
+		}
+		if traced != wantTraced {
+			t.Errorf("%s: %d audit entries for the change, want %d", tc.name, traced, wantTraced)
 		}
 	}
 }
