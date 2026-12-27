@@ -2,4 +2,6 @@ hosts = {{ if .Cluster.PgBouncer.Enabled }}pgbouncer:{{ if .Cluster.PgBouncer.Li
 user = {{ .Database.PostfixUser }}
 password = {{ .Database.PostfixPassword }}
 dbname = {{ .Database.Name }}
-query = SELECT a.destination FROM aliases a JOIN domains d ON a.domain_id = d.id WHERE d.name = '%d' AND a.source_local_part = '' AND a.active = true AND d.active = true
+# Postfix also asks this map about addresses that exist. An existing mailbox has
+# to map to itself, or the catch-all would take its mail.
+query = SELECT CASE WHEN EXISTS (SELECT 1 FROM mailboxes m WHERE m.domain_id = d.id AND m.local_part = '%u' AND m.active = true) THEN '%s' ELSE a.destination END FROM aliases a JOIN domains d ON a.domain_id = d.id WHERE d.name = '%d' AND a.source_local_part = '' AND a.active = true AND d.active = true

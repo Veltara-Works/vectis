@@ -101,12 +101,15 @@ query = SELECT a.destination \
 
 ### C.3.4 Catch-All Aliases
 
-Catch-all aliases (where `source_local_part = ''`) need special handling. Postfix queries alias maps with the full address first, then falls back to `@domain` format for catch-alls. The alias query should also handle this:
+Catch-all aliases (where `source_local_part = ''`) need their own query. Postfix asks every alias map about the full address before it looks at the mailboxes, so this map is also asked about addresses that exist. For an active mailbox it returns the address itself; otherwise the catch-all would take that mailbox's mail:
 
 ```ini
 # Additional catch-all query (appended to virtual_alias_maps)
 # File: /etc/postfix/pgsql_virtual_catchall.cf
-query = SELECT a.destination \
+query = SELECT CASE WHEN EXISTS ( \
+        SELECT 1 FROM mailboxes m WHERE m.domain_id = d.id \
+        AND m.local_part = '%u' AND m.active = true) \
+    THEN '%s' ELSE a.destination END \
     FROM aliases a \
     JOIN domains d ON a.domain_id = d.id \
     WHERE d.name = '%d' \
