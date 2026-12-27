@@ -33,6 +33,10 @@ export class ApiError extends Error {
   }
 }
 
+// Sent on window after every successful change, so that parts of the page which
+// depend on the whole server can load again.
+export const DATA_CHANGED = 'vectis:data-changed'
+
 async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
   const opts: RequestInit = {
     method,
@@ -45,7 +49,16 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
   const json: ApiResponse<T> = await res.json()
 
   if (json.error) throw new ApiError(json.error.code, json.error.message, res.status)
+  if (method !== 'GET') window.dispatchEvent(new Event(DATA_CHANGED))
   return json.data as T
+}
+
+export interface StarterLimits {
+  over_limit: boolean // on Starter and above its limits
+  domains: number
+  domains_over_mailbox_limit: number
+  starter_max_domains: number
+  starter_max_mailboxes_per_domain: number
 }
 
 // Last `vectis verify` result. status "never" = the timer hasn't recorded one;
@@ -294,7 +307,7 @@ export const api = {
   updateMailbox: (id: string, updates: { password?: string; display_name?: string; quota_mb?: number; active?: boolean }) =>
     request<{ id: string }>('PATCH', `/mailboxes/${id}`, updates),
   deleteMailbox: (id: string) =>
-    request<void>('DELETE', `/mailboxes/${id}`, undefined),
+    request<void>('DELETE', `/mailboxes/${id}`, undefined, { 'X-Confirm-Delete': 'true' }),
   // Sending suspension (abuse subsystem). Suspends/resumes outbound sending for
   // a mailbox; inbound delivery is unaffected. Enforced on the HTTP send API and
   // the Postfix submission path.
@@ -459,6 +472,7 @@ export const api = {
     }>('POST', '/license', body),
   removeLicense: () =>
     request<{ configured: boolean; tier: string }>('DELETE', '/license'),
+  starterLimits: () => request<StarterLimits>('GET', '/license/limits'),
 
   // Customer billing portal (super_admin only). Mints a Stripe Customer
   // Portal session via ValidonX and returns the URL to navigate to. The

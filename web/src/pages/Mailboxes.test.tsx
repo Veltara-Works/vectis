@@ -47,6 +47,28 @@ describe('MailboxesPage', () => {
     })
   })
 
+  it('deletes a mailbox after confirming, and shows why when it is refused', async () => {
+    mockApi.listDomains.mockResolvedValue([domain] as never)
+    mockApi.listMailboxes.mockResolvedValue([mailbox] as never)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    render(<MailboxesPage />)
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole('button', { name: 'Delete' }))
+    expect(mockApi.deleteMailbox).not.toHaveBeenCalled()
+
+    confirm.mockReturnValue(true)
+    mockApi.deleteMailbox.mockRejectedValueOnce(new Error('Not allowed'))
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(await screen.findByText(/Not allowed/)).toBeInTheDocument()
+
+    mockApi.deleteMailbox.mockResolvedValueOnce(undefined)
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(await screen.findByText('Mailbox admin@test.com deleted')).toBeInTheDocument()
+    expect(mockApi.deleteMailbox).toHaveBeenLastCalledWith('mb1')
+    confirm.mockRestore()
+  })
+
   it('shows empty state when no mailboxes', async () => {
     mockApi.listDomains.mockResolvedValue([domain] as never)
     mockApi.listMailboxes.mockResolvedValue([])

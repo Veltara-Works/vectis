@@ -262,9 +262,9 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 			respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to verify domain quota")
 			return
 		}
-		if count >= 3 {
+		if count >= starterMaxDomains {
 			respondError(w, r, http.StatusForbidden, "LIMIT_EXCEEDED",
-				"Starter plan allows up to 3 domains. Upgrade to Pro for unlimited domains.")
+				fmt.Sprintf("Starter plan allows up to %d domains. Upgrade to Pro for unlimited domains.", starterMaxDomains))
 			return
 		}
 	}

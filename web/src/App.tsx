@@ -5,6 +5,7 @@ import { useNavDrawer } from './lib/useNavDrawer.ts'
 import LoginPage from './pages/Login.tsx'
 import ResetPasswordPage from './pages/ResetPassword.tsx'
 import { RESET_PATH } from './lib/passwordReset.ts'
+import StarterLimitNotice from './components/StarterLimitNotice.tsx'
 import DashboardPage from './pages/Dashboard.tsx'
 import DomainsPage from './pages/Domains.tsx'
 import MailboxesPage from './pages/Mailboxes.tsx'
@@ -163,6 +164,7 @@ export default function App() {
           />
         </header>
         <main className="main">
+          {isAdminOrAbove && <StarterLimitNotice canUpgrade={isSuperAdmin} />}
           <Routes>
             <Route path="/admin" element={<DashboardPage />} />
             <Route path="/admin/setup" element={<SetupWizardPage />} />

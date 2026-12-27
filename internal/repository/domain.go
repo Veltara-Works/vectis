@@ -412,6 +412,17 @@ func (r *DomainRepo) CountMailboxes(ctx context.Context, domainID string) (int, 
 	return count, nil
 }
 
+// CountWithMoreMailboxesThan returns how many domains have more than n mailboxes.
+func (r *DomainRepo) CountWithMoreMailboxesThan(ctx context.Context, n int) (int, error) {
+	var count int
+	err := r.db.QueryRow(ctx,
+		`SELECT COUNT(*) FROM (SELECT 1 FROM mailboxes GROUP BY domain_id HAVING COUNT(*) > $1) crowded`, n).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("count domains with more than %d mailboxes: %w", n, err)
+	}
+	return count, nil
+}
+
 // CountAliases returns the number of aliases in a domain.
 func (r *DomainRepo) CountAliases(ctx context.Context, domainID string) (int, error) {
 	var count int
