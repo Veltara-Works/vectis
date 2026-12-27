@@ -3,7 +3,9 @@ package api
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -313,6 +315,21 @@ func (s *Server) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("X-Confirm-Delete") != "true" {
 		respondError(w, r, http.StatusBadRequest, "CONFIRMATION_REQUIRED",
 			"Set X-Confirm-Delete: true header to confirm deletion")
+		return
+	}
+
+	// The API guide used to offer {"archive": true} here, which was never built.
+	// Refuse it: ignoring it deletes mail the caller believes is being kept.
+	var req struct {
+		Archive any `json:"archive"`
+	}
+	if err := decodeJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
+		respondError(w, r, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON request body. Nothing was deleted.")
+		return
+	}
+	if req.Archive != nil && req.Archive != false {
+		respondError(w, r, http.StatusBadRequest, "ARCHIVE_NOT_SUPPORTED",
+			"Archiving isn't supported, so nothing was deleted. Save a copy of the mail first, then repeat the request without \"archive\".")
 		return
 	}
 

@@ -497,10 +497,31 @@ func TestMailboxCRUD(t *testing.T) {
 		t.Fatalf("delete without confirm: expected 400, got %d", resp.StatusCode)
 	}
 
-	// Delete with confirm
-	resp = env.doRequestWithHeader(t, "DELETE", "/api/v1/mailboxes/"+mboxID, "", "X-Confirm-Delete", "true")
+	// A request that asks for an archive, or can't be read, must not delete anything.
+	for body, code := range map[string]string{
+		`{"archive": true}`:   "ARCHIVE_NOT_SUPPORTED",
+		`{"archive": "true"}`: "ARCHIVE_NOT_SUPPORTED",
+		`{"archive": {}}`:     "ARCHIVE_NOT_SUPPORTED",
+		`{"Archive": true}`:   "ARCHIVE_NOT_SUPPORTED",
+		`archive=true`:        "INVALID_JSON",
+	} {
+		resp = env.doRequestWithHeader(t, "DELETE", "/api/v1/mailboxes/"+mboxID, body, "X-Confirm-Delete", "true")
+		errObj, _ := parseBody(t, resp)["error"].(map[string]any)
+		if resp.StatusCode != 400 || errObj["code"] != code {
+			t.Errorf("delete with body %s: got %d %v, want 400 %s", body, resp.StatusCode, errObj["code"], code)
+		}
+	}
+	if resp = env.doRequest(t, "GET", "/api/v1/mailboxes/"+mboxID, ""); resp.StatusCode != 200 {
+		t.Fatalf("mailbox after refused deletes: expected 200, got %d", resp.StatusCode)
+	}
+
+	// Delete with confirm. An explicit "no archive" is fine.
+	resp = env.doRequestWithHeader(t, "DELETE", "/api/v1/mailboxes/"+mboxID, `{"archive": false}`, "X-Confirm-Delete", "true")
 	if resp.StatusCode != 200 {
 		t.Fatalf("delete mailbox: expected 200, got %d", resp.StatusCode)
+	}
+	if resp = env.doRequest(t, "GET", "/api/v1/mailboxes/"+mboxID, ""); resp.StatusCode != 404 {
+		t.Errorf("mailbox after delete: expected 404, got %d", resp.StatusCode)
 	}
 
 	// Cleanup domain
