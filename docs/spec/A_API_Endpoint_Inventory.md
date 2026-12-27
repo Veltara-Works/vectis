@@ -171,8 +171,7 @@ Spam-list field-level extensions to `PATCH /domains/{domainID}` (`spam_threshold
 ### Mailbox deletion
 
 - Requires `X-Confirm-Delete: true` header
-- Optional body `{ archive: true }` copies Maildir to `/var/vectis/archives/<domain>/<local_part>-<timestamp>/`
-- Removes from Postgres, then removes Maildir (unless archived)
+- Removes from Postgres, then removes the mailbox's directory, so the mail can't be recovered. There is no archive option
 
 ### Free-tier caps (Pro lifts)
 
