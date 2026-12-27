@@ -179,6 +179,7 @@ Spam-list field-level extensions to `PATCH /domains/{domainID}` (`spam_threshold
 - Free: max 3 domains; max 25 mailboxes per domain (enforced in `handleCreateDomain` / `handleCreateMailbox`). The 25 is applied when a mailbox is created and never stored in the domain's `max_mailboxes`, so an upgrade lifts it.
 - Pro: unlimited.
 - Existing resources are NOT retroactively suspended on Pro→Free downgrade — only new creations past the cap are blocked.
+- A server above the limits shows a notice on every admin page to `admin` and `super_admin`. It can't be closed and goes away once the server is within the limits or on Pro. `GET /license/limits` returns `over_limit`, plus `domains`, `max_domains`, `domains_over_mailbox_limit` and `max_mailboxes_per_domain` on Starter. On Pro, or while the tier can't be determined, `over_limit` is `false`.
 
 ---
 
@@ -280,6 +281,7 @@ Behaviour at the gate:
 | GET | /api/v1/license | Current license status (tier / expiry / features) | super |
 | POST | /api/v1/license | Activate / re-validate license against ValidonX | super |
 | DELETE | /api/v1/license | Clear license (drops to Free) | super |
+| GET | /api/v1/license/limits | Is a Starter server above the plan's limits? Drives the admin UI's notice | admin+ |
 
 - POST runs a ValidonX probe; on success persists to `validonx_config` and atomically swaps the running gate client (no api restart).
 - Beta1 (current) calls path-1 (`/api/v1/integration/entitlements/check`); v0.1.0 stable swaps to path-2 (`/v1/integration/licensing/resolve`). See [`docs/notes/deferred-items.md` §11](../notes/deferred-items.md).

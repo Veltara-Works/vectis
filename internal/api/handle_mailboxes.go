@@ -160,8 +160,8 @@ func (s *Server) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 		effectiveCap = *domain.MaxMailboxes
 	}
 	if tier == validonx.TierFree {
-		if effectiveCap < 0 || effectiveCap > 25 {
-			effectiveCap = 25
+		if effectiveCap < 0 || effectiveCap > starterMaxMailboxesPerDomain {
+			effectiveCap = starterMaxMailboxesPerDomain
 		}
 	}
 	if effectiveCap >= 0 {

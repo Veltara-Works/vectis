@@ -1297,6 +1297,8 @@ func (s *Server) buildRouter() chi.Router {
 			r.With(requireSuperAdmin()).Get("/license", s.handleGetLicense)
 			r.With(requireSuperAdmin()).Post("/license", s.handleSetLicense)
 			r.With(requireSuperAdmin()).Delete("/license", s.handleDeleteLicense)
+			// Every admin who manages the whole server sees the notice.
+			r.With(requireUnscoped, requireAdminOrAbove()).Get("/license/limits", s.handleStarterLimits)
 
 			// SCIM token management — super_admin only AND Enterprise-gated
 			// (FeatureSCIM). Mints/rotates/revokes the Bearer token the IdP

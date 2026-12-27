@@ -33,6 +33,10 @@ export class ApiError extends Error {
   }
 }
 
+// Sent on window after every successful change, so that parts of the page which
+// depend on the whole server can load again.
+export const DATA_CHANGED = 'vectis:data-changed'
+
 async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
   const opts: RequestInit = {
     method,
@@ -45,7 +49,17 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
   const json: ApiResponse<T> = await res.json()
 
   if (json.error) throw new ApiError(json.error.code, json.error.message, res.status)
+  if (method !== 'GET') window.dispatchEvent(new Event(DATA_CHANGED))
   return json.data as T
+}
+
+// Is a Starter server above the plan's limits? The numbers are only there on Starter.
+export type StarterLimits = { over_limit: false } | {
+  over_limit: true
+  domains: number
+  max_domains: number
+  domains_over_mailbox_limit: number
+  max_mailboxes_per_domain: number
 }
 
 // Last `vectis verify` result. status "never" = the timer hasn't recorded one;
@@ -459,6 +473,7 @@ export const api = {
     }>('POST', '/license', body),
   removeLicense: () =>
     request<{ configured: boolean; tier: string }>('DELETE', '/license'),
+  starterLimits: () => request<StarterLimits>('GET', '/license/limits'),
 
   // Customer billing portal (super_admin only). Mints a Stripe Customer
   // Portal session via ValidonX and returns the URL to navigate to. The
