@@ -31,7 +31,7 @@ func TestPolicySenderAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close) // not defer: the cleanups below still need it
 	if err := database.RunMigrations(db.DSN(), logger); err != nil {
 		t.Fatal(err)
 	}
@@ -47,9 +47,13 @@ func TestPolicySenderAllowed(t *testing.T) {
 		}
 		t.Cleanup(func() {
 			for _, tbl := range []string{"aliases", "mailboxes"} {
-				_, _ = pool.Exec(context.Background(), "DELETE FROM "+tbl+" WHERE domain_id = $1", d.ID)
+				if _, err := pool.Exec(context.Background(), "DELETE FROM "+tbl+" WHERE domain_id = $1", d.ID); err != nil {
+					t.Error(err)
+				}
 			}
-			_, _ = pool.Exec(context.Background(), "DELETE FROM domains WHERE id = $1", d.ID)
+			if _, err := pool.Exec(context.Background(), "DELETE FROM domains WHERE id = $1", d.ID); err != nil {
+				t.Error(err)
+			}
 		})
 		return d.ID
 	}
