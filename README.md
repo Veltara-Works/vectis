@@ -64,8 +64,8 @@ Additional Use Grant in that file:
 - **Pro ($39 USD / tenant / month):** unlimited domains and mailboxes,
   per-domain analytics, OIDC SSO, priority email support. One
   subscription covers every Vectis installation operated by your
-  organisation. Activate by pasting your subscription ID on the
-  admin UI License page after purchase.
+  organisation. Activate by pasting the three keys from your welcome
+  email on the admin UI's License page.
 
 Subscriptions are issued via [ValidonX](https://validonx.com),
 Veltara Works's billing platform.

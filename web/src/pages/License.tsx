@@ -61,7 +61,7 @@ export default function LicensePage() {
   const [upgrading, setUpgrading] = useState(false)
 
   // Form fields. license_key + service_key + tenant_id are the three
-  // required values customers paste from their ValidonX dashboard.
+  // required values customers paste from their welcome email.
   // tenant_id is required because ValidonX never returns it on the wire
   // (path-2 ADR-041 — tenant is bound to the API key on their side); the
   // server cannot derive it. Subscription ID, base URL, and server ID
@@ -172,8 +172,11 @@ export default function LicensePage() {
     setError('')
     setSuccess('')
     try {
-      await api.removeLicense()
-      setSuccess('License removed. Server is now in Free tier.')
+      const after = await api.removeLicense()
+      // Only the keys saved on this page are removed: secrets.yaml may hold some too.
+      setSuccess(after.configured
+        ? 'The keys saved on this page were removed. This server now uses the keys in /etc/vectis/secrets.yaml.'
+        : 'License removed. Server is now in Free tier.')
       await load()
     } catch (e: unknown) {
       setError(extractError(e, 'Failed to remove license'))
@@ -202,9 +205,10 @@ export default function LicensePage() {
       {state?.status === 'past_due' && (
         <div className="alert alert-error" role="alert">
           <strong>Subscription past due — renew now.</strong> Your Vectis Mail
-          Pro subscription is past due. Pro features stay active during the grace
-          window, but will be locked if it isn't renewed. Update your billing to
-          keep Pro.
+          Pro subscription is past due.{' '}
+          {state.tier === 'free'
+            ? 'Pro features are locked until it is renewed. Update your billing to unlock Pro.'
+            : "Pro features stay active during the grace window, but will be locked if it isn't renewed. Update your billing to keep Pro."}
           <div style={{ marginTop: '0.5rem' }}>
             <button className="btn btn-sm" onClick={handleManageBilling}>
               Renew now
@@ -245,6 +249,25 @@ export default function LicensePage() {
               <p className="text-muted">
                 Last verified with ValidonX: {new Date(state.last_check_at).toLocaleString()}
               </p>
+            )}
+            {/* Only for a license that is over. A paused or past-due subscription
+                can still be resumed, which needs the keys that are here now. */}
+            {state.tier === 'free' && (state.status === 'canceled' || state.status === 'expired') && (
+              <div className="alert alert-info">
+                {state.from_db ? (
+                  <>
+                    This license has ended. To subscribe again, or to paste the keys
+                    from a new subscription, click <strong>Remove license</strong> first.
+                  </>
+                ) : (
+                  <>
+                    This license has ended. Its keys are set in{' '}
+                    <span className="mono">/etc/vectis/secrets.yaml</span> on the server. To
+                    use new keys, replace them there and restart the{' '}
+                    <span className="mono">vectis-api</span> container.
+                  </>
+                )}
+              </div>
             )}
             <div style={{ display: 'flex', gap: '0.5rem', marginTop: '1rem' }}>
               <button className="btn" onClick={handleRevalidate} disabled={submitting || removing}>
@@ -341,10 +364,9 @@ export default function LicensePage() {
         <div className="card">
           <h3 className="mb-1">Activate Pro</h3>
           <p className="text-muted mb-1">
-            Paste the three keys from your <strong>activation email</strong>{' '}
-            (sent the moment checkout completes). They're also in your ValidonX
-            dashboard if you need them again. Pro unlocks immediately — no
-            restart.
+            Paste the three keys from your <strong>welcome email</strong>{' '}
+            (sent the moment checkout completes). Keep that email: the Service
+            Key isn't shown anywhere else. Pro unlocks immediately — no restart.
           </p>
           <form onSubmit={handleActivate} autoComplete="off">
             <div className="form-group">
@@ -360,7 +382,7 @@ export default function LicensePage() {
                 autoComplete="off"
                 required
               />
-              <div id="license_key_hint" className="field-hint">Labelled "License Key" in your email · ValidonX &rarr; Licenses ("Subscription License").</div>
+              <div id="license_key_hint" className="field-hint">Labelled "License Key" in your email.</div>
             </div>
 
             <div className="form-group">
@@ -377,7 +399,7 @@ export default function LicensePage() {
                 autoComplete="off"
                 required
               />
-              <div id="service_key_hint" className="field-hint">Labelled "Service Key" in your email · ValidonX &rarr; API Keys.</div>
+              <div id="service_key_hint" className="field-hint">Labelled "Service Key" in your email.</div>
             </div>
 
             <div className="form-group">
@@ -393,7 +415,7 @@ export default function LicensePage() {
                 autoComplete="off"
                 required
               />
-              <div id="tenant_id_hint" className="field-hint">Labelled "Tenant ID" in your email · ValidonX &rarr; Overview (tenant code).</div>
+              <div id="tenant_id_hint" className="field-hint">Labelled "Tenant ID" in your email.</div>
             </div>
 
             <details className="advanced-fields">
@@ -439,7 +461,7 @@ export default function LicensePage() {
                   aria-describedby="server_id_hint"
                   autoComplete="off"
                 />
-                <div id="server_id_hint" className="field-hint">Optional label that identifies this install in your ValidonX dashboard and telemetry (e.g. "mail-prod-syd"). Audit/display only — leave blank if unsure.</div>
+                <div id="server_id_hint" className="field-hint">Optional label for this install (e.g. "mail-prod-syd"). Audit/display only — leave blank if unsure.</div>
               </div>
             </details>
 

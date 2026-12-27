@@ -73,7 +73,8 @@ whether patching a line in the source bypasses the paywall. Short answer:
 Licensing is enforced by middleware in `internal/validonx/`. On every request
 to a gated endpoint, the API:
 
-1. Reads the configured **license key** from `/etc/vectis/secrets.yaml`.
+1. Reads the configured **license key**: the one saved on the License page, or
+   else the one in `/etc/vectis/secrets.yaml`.
 2. Looks up the cached tier + feature set in Postgres (5-minute TTL).
 3. On cache miss or expiry, calls
    `POST https://api.validonx.com/api/v1/integration/licensing/resolve` with
@@ -126,9 +127,10 @@ bypass" bug was fixed in v0.1.6 and is guarded by
 ## Self-hosting and ValidonX
 
 ValidonX is currently a hosted service operated by Veltara Works. Subscribers
-get a license key at checkout and paste it into the Admin UI's License page.
-Operators running Vectis Mail purely on the Starter tier don't need to
-configure ValidonX at all — the gate refuses non-Starter features without it.
+get three keys by email after checkout and paste them into the Admin UI's
+License page. Operators running Vectis Mail purely on the Starter tier don't
+need to configure ValidonX at all — the gate refuses non-Starter features
+without it.
 
 If you're interested in fully air-gapped or self-hosted licensing, get in
 touch at `licensing@vectismail.com`.

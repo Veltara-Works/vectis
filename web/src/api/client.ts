@@ -416,8 +416,8 @@ export const api = {
       error?: string; started_at: string; completed_at?: string; admin_id?: string
     }>>('GET', '/orchestrator/history'),
 
-  // License (super_admin only). Customers paste their ValidonX subscription
-  // details on the License page; setLicense validates against the live
+  // License (super_admin only). Customers paste the keys from their welcome
+  // email on the License page; setLicense validates against the live
   // ValidonX API and atomically swaps the running gate client (no api
   // restart required). When unconfigured, the install runs in Free tier.
   getLicense: () =>

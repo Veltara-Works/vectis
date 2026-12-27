@@ -1290,7 +1290,7 @@ func (s *Server) buildRouter() chi.Router {
 				Get("/analytics", s.handleDomainAnalytics)
 
 			// License management — super_admin only. The License page is
-			// where customers paste their ValidonX subscription_id post-checkout
+			// where customers paste the keys from their welcome email
 			// to activate Pro/Enterprise. POST validates against ValidonX,
 			// persists to validonx_config, and atomically swaps the running
 			// gate client (no api restart required).

@@ -184,4 +184,63 @@ describe('LicensePage — in-product Buy Pro flow (v0.1.14)', () => {
     expect(screen.getByPlaceholderText('vx_...')).toBeInTheDocument()
     expect(screen.getByPlaceholderText('your-tenant-code')).toBeInTheDocument()
   })
+
+  it('points to the welcome email for the keys, not to a ValidonX account', async () => {
+    const { container } = renderAt('/admin/license')
+    fireEvent.click(await screen.findByRole('button', { name: /Already purchased\? Paste credentials/i }))
+    expect(container).toHaveTextContent('Paste the three keys from your welcome email')
+    expect(container).not.toHaveTextContent(/ValidonX dashboard|ValidonX →/)
+  })
+
+  // Everything the page shows for a server that has license keys.
+  async function pageFor(state: Partial<Awaited<ReturnType<typeof api.getLicense>>>) {
+    mockApi.getLicense.mockResolvedValue({ ...freeState, configured: true, from_db: true, ...state })
+    const { container, unmount } = renderAt('/admin/license')
+    await screen.findByRole('button', { name: 'Remove license' })
+    const text = container.textContent
+    unmount()
+    return text
+  }
+
+  it('says how to enter new keys when the license has ended', async () => {
+    for (const status of ['canceled', 'expired']) {
+      expect(await pageFor({ status })).toMatch(/This license has ended.*click Remove license first/)
+    }
+    // Remove license can't clear keys that are in secrets.yaml.
+    const fromFile = await pageFor({ status: 'canceled', from_db: false })
+    expect(fromFile).toMatch(/This license has ended.*secrets\.yaml.*restart/)
+    expect(fromFile).not.toContain('click Remove license first')
+  })
+
+  it('does not suggest removing a license that can still be resumed or was never checked', async () => {
+    for (const state of [
+      { status: 'paused' },
+      { status: 'past_due' },
+      { status: undefined },
+      { tier: 'pro' as const, status: 'active' },
+      { tier: 'pro' as const, status: 'past_due' },
+      { tier: 'pro' as const, status: 'canceled' }, // cancelled, but paid until the period ends
+    ]) {
+      expect(await pageFor(state)).not.toContain('This license has ended')
+    }
+  })
+
+  it('does not claim Pro is still active once the grace window is over', async () => {
+    expect(await pageFor({ tier: 'pro', status: 'past_due' })).toContain('Pro features stay active')
+    const locked = await pageFor({ status: 'past_due' })
+    expect(locked).toContain('Pro features are locked')
+    expect(locked).not.toContain('stay active')
+  })
+
+  it('says so when keys in secrets.yaml remain after removing the license', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    for (const [configured, message] of [[true, /now uses the keys in .*secrets\.yaml/], [false, /now in Free tier/]] as const) {
+      mockApi.getLicense.mockResolvedValue({ ...freeState, configured: true, from_db: true, status: 'canceled' })
+      mockApi.removeLicense.mockResolvedValue({ configured, tier: 'free' })
+      const { unmount } = renderAt('/admin/license')
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove license' }))
+      expect(await screen.findByText(message)).toBeInTheDocument()
+      unmount()
+    }
+  })
 })
