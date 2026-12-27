@@ -391,7 +391,7 @@ func (t *Tailer) processLine(line string) {
 			ev.Recipient, ev.Relay = om[1], ""
 			if evType == EventDelivered {
 				ev.Response = ""
-			} else {
+			} else if to != "" {
 				ev.Response = strings.ReplaceAll(ev.Response, to, om[1])
 			}
 		}

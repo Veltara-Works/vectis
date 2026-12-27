@@ -165,8 +165,13 @@ func TestDeliveryReports(t *testing.T) {
 	start()
 	logUntil(waiting, "failed", deferred, "postfix/qmgr[4]: AAAA02: from=<app@x.test>, status=expired, returned to sender")
 
-	var failed int
-	if err := pool.QueryRow(ctx, `SELECT COALESCE(sum(failed), 0) FROM mail_stats WHERE domain_id = $1`, domain.ID).Scan(&failed); err != nil || failed != 1 {
-		t.Errorf("Analytics counts %d failed, %v; want 1", failed, err)
+	var failed int // counted after the status is set
+	for end := time.Now().Add(5 * time.Second); failed == 0 && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if err := pool.QueryRow(ctx, `SELECT COALESCE(sum(failed), 0) FROM mail_stats WHERE domain_id = $1`, domain.ID).Scan(&failed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if failed != 1 {
+		t.Errorf("Analytics counts %d failed, want 1", failed)
 	}
 }
