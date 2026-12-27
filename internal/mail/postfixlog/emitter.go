@@ -13,7 +13,7 @@ import (
 // MessageLookup is the subset of repository.MessageRepo the emitter needs.
 // Defined as an interface so tests can substitute a fake.
 type MessageLookup interface {
-	GetByMessageID(ctx context.Context, messageID string) (*repository.Message, error)
+	GetOutboundByQueueID(ctx context.Context, queueID, messageID string) (*repository.Message, error)
 	UpdateStatus(ctx context.Context, id, status string) error
 }
 
@@ -28,10 +28,10 @@ type StatsIncrementer interface {
 	Increment(ctx context.Context, domainID, event string, bytes int) error
 }
 
-// NewWebhookEmitter returns a Handler that looks up the Message-ID in the
-// messages table, updates its status, and fires the corresponding webhook
-// event. Events with no resolvable Message-ID or no matching row are dropped
-// (they represent mail Vectis didn't originate, e.g. DSNs generated locally).
+// NewWebhookEmitter returns a Handler that looks up the message sent through the
+// API, updates its status, and fires the corresponding webhook event. Events
+// with no resolvable Message-ID or no matching row are dropped: they are about
+// other mail, e.g. incoming messages or DSNs generated locally.
 func NewWebhookEmitter(
 	messages MessageLookup,
 	dispatcher WebhookDispatch,
@@ -43,8 +43,8 @@ func NewWebhookEmitter(
 	}
 	return func(ctx context.Context, ev Event) {
 		if ev.MessageID == "" {
-			// No cleanup line seen for this queue_id — either the tailer
-			// started mid-run or the mail did not originate from /send.
+			// Neither seen arriving nor among the messages sent before the
+			// start (OpenQueueIDs), so it did not originate from /send.
 			return
 		}
 
@@ -53,7 +53,7 @@ func NewWebhookEmitter(
 		dbCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 
-		msg, err := messages.GetByMessageID(dbCtx, ev.MessageID)
+		msg, err := messages.GetOutboundByQueueID(dbCtx, ev.QueueID, ev.MessageID)
 		if err != nil {
 			logger.Error("postfix log emitter: message lookup failed",
 				"error", err, "message_id", ev.MessageID, "queue_id", ev.QueueID)
@@ -63,41 +63,37 @@ func NewWebhookEmitter(
 			// Not one of our outbound messages — skip silently.
 			return
 		}
-		if msg.Direction != "outbound" {
-			// Inbound message delivered via LMTP hit this path via the smtp
-			// component; ignore — inbound webhooks already fire from the
-			// /internal/inbound handler.
-			return
-		}
 
-		var eventName string
-		var newStatus string
+		var eventName, newStatus string
 		switch ev.Type {
 		case EventDelivered:
-			eventName = "mail.delivered"
-			newStatus = "delivered"
-			vectismetrics.EmailsDelivered.Inc()
+			eventName, newStatus = "mail.delivered", "delivered"
 		case EventBounced:
-			eventName = "mail.bounced"
-			newStatus = "bounced"
-			vectismetrics.EmailsBounced.Inc()
+			eventName, newStatus = "mail.bounced", "bounced"
+		case EventFailed:
+			eventName, newStatus = "mail.failed", "failed"
 		default:
 			// Deferred: update status but do not fire a webhook event yet.
-			// A deferred message will eventually resolve to sent or bounced.
-			if err := messages.UpdateStatus(dbCtx, msg.ID, "queued"); err != nil {
-				logger.Debug("postfix log emitter: deferred status update failed",
-					"error", err, "message_id", ev.MessageID)
-			}
-			return
+			// A deferred message will eventually be delivered, bounce or fail.
+			newStatus = "queued"
 		}
 
 		if err := messages.UpdateStatus(dbCtx, msg.ID, newStatus); err != nil {
 			logger.Error("postfix log emitter: status update failed",
 				"error", err, "message_id", ev.MessageID, "new_status", newStatus)
 		}
+		if eventName == "" || ev.Repeated {
+			return
+		}
 
-		if stats != nil && ev.Type == EventBounced {
-			_ = stats.Increment(dbCtx, msg.DomainID, "bounced", 0)
+		switch ev.Type {
+		case EventDelivered:
+			vectismetrics.EmailsDelivered.Inc()
+		case EventBounced:
+			vectismetrics.EmailsBounced.Inc()
+		}
+		if stats != nil && ev.Type != EventDelivered {
+			_ = stats.Increment(dbCtx, msg.DomainID, newStatus, 0) // "bounced" or "failed"
 		}
 
 		dispatcher.Dispatch(dbCtx, msg.DomainID, mail.WebhookEvent{

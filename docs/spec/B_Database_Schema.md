@@ -546,6 +546,8 @@ CREATE TABLE messages (
 
 Message content is NOT stored — only metadata for search and analytics. Full-text search via GIN index on subject + sender.
 
+`status` of an outbound message is `sent`, `queued` (deferred), `delivered`, `bounced` or `failed` (given up after 5 days); with several recipients it is the latest result for any of them. `queue_id` is the Postfix queue ID. Together with `message_id` it ties the Postfix log lines to the outbound row, because an inbound copy can carry the same Message-ID.
+
 ### mail_stats
 
 ```sql

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"strings"
 	"sync"
@@ -543,17 +544,17 @@ func TestMessage_CRUD(t *testing.T) {
 		t.Errorf("Recipients = %v, want [to@example.com]", byID.Recipients)
 	}
 
-	byMsgID, err := repo.GetByMessageID(ctx, msgID)
+	byMsgID, err := repo.GetOutboundByMessageID(ctx, msgID)
 	if err != nil || byMsgID == nil {
-		t.Fatalf("GetByMessageID: %v, byMsgID=%v", err, byMsgID)
+		t.Fatalf("GetOutboundByMessageID: %v, byMsgID=%v", err, byMsgID)
 	}
 	if byMsgID.ID != m.ID {
-		t.Errorf("GetByMessageID.ID = %q, want %q", byMsgID.ID, m.ID)
+		t.Errorf("GetOutboundByMessageID.ID = %q, want %q", byMsgID.ID, m.ID)
 	}
 
-	missing, err := repo.GetByMessageID(ctx, "<nonexistent-"+suffix+"@v.local>")
+	missing, err := repo.GetOutboundByMessageID(ctx, "<nonexistent-"+suffix+"@v.local>")
 	if err != nil {
-		t.Fatalf("GetByMessageID on missing: %v", err)
+		t.Fatalf("GetOutboundByMessageID on missing: %v", err)
 	}
 	if missing != nil {
 		t.Error("expected nil for missing message lookup")
@@ -605,6 +606,74 @@ func TestMessage_CRUD(t *testing.T) {
 	}
 	if after.Status != "delivered" {
 		t.Errorf("status after update = %q, want delivered", after.Status)
+	}
+}
+
+// A message to an address on this server has two rows with the same Message-ID:
+// the one that was sent and, usually newer, the one that arrived.
+func TestMessage_FindsTheSentCopy(t *testing.T) {
+	ctx := context.Background()
+	domains, repo := repository.NewDomainRepo(testPool), repository.NewMessageRepo(testPool)
+	suffix := uniqueSuffix()
+	domain, err := domains.Create(ctx, repository.DomainCreate{Name: "sent-" + suffix + ".test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer domains.Delete(ctx, domain.ID)
+
+	add := func(direction, name, status, queueID string, age time.Duration, rcpts ...string) string {
+		t.Helper()
+		m := &repository.Message{DomainID: domain.ID, MessageID: name + "-" + suffix, Direction: direction, Status: status,
+			Sender: "a@x.test", Recipients: rcpts, CreatedAt: time.Now().Add(-age)}
+		if queueID != "" {
+			q := queueID + suffix
+			m.QueueID = &q
+		}
+		if err := repo.Create(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+		return m.ID
+	}
+	const day = 24 * time.Hour
+	sent := add("outbound", "local", "sent", "Q1", time.Minute, "b@x.test")
+	add("inbound", "local", "delivered", "Q1", 0, "b@x.test")
+
+	if m, err := repo.GetOutboundByMessageID(ctx, "local-"+suffix); err != nil || m == nil || m.ID != sent {
+		t.Errorf("GetOutboundByMessageID = %+v, %v, want the sent copy", m, err)
+	}
+	if m, err := repo.GetOutboundByQueueID(ctx, "Q1"+suffix, "local-"+suffix); err != nil || m == nil || m.ID != sent {
+		t.Errorf("GetOutboundByQueueID = %+v, %v, want the sent copy", m, err)
+	}
+	for _, c := range [][2]string{{"Q2", "local"}, {"Q1", "other"}} { // only one of the two matches
+		if m, err := repo.GetOutboundByQueueID(ctx, c[0]+suffix, c[1]+"-"+suffix); err != nil || m != nil {
+			t.Errorf("GetOutboundByQueueID%v = %+v, %v, want nothing", c, m, err)
+		}
+	}
+
+	add("outbound", "waiting", "queued", "Q3", 4*day, "b@x.test")
+	add("outbound", "partly", "delivered", "Q4", day, "b@x.test", "c@x.test") // c may still be waiting
+	add("outbound", "reused-new", "sent", "Q5", 0, "b@x.test")
+	add("outbound", "reused-old", "queued", "Q5", 2*day, "b@x.test")
+	add("outbound", "done", "delivered", "Q6", 0, "b@x.test")
+	add("outbound", "too-old", "queued", "Q7", 7*day, "b@x.test")
+	if m, err := repo.GetOutboundByQueueID(ctx, "Q7"+suffix, "too-old-"+suffix); err != nil || m != nil {
+		t.Errorf("GetOutboundByQueueID for a message from 7 days ago = %+v, %v, want nothing", m, err)
+	}
+	add("outbound", "no-queue-id", "queued", "", 0, "b@x.test")
+	add("inbound", "arrived", "queued", "Q8", 0, "b@x.test")
+	open, err := repo.OpenQueueIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for q, id := range open {
+		if q, ours := strings.CutSuffix(q, suffix); ours {
+			got[q] = strings.TrimSuffix(id, "-"+suffix)
+		}
+	}
+	want := map[string]string{"Q1": "local", "Q3": "waiting", "Q4": "partly", "Q5": "reused-new"}
+	if !maps.Equal(got, want) {
+		t.Errorf("OpenQueueIDs = %v, want %v", got, want)
 	}
 }
 

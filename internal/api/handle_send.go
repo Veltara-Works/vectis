@@ -328,6 +328,10 @@ func (s *Server) sendMessage(r *http.Request, req sendRequest, adminID, adminRol
 
 	// Store message metadata.
 	if s.messages != nil {
+		var queueID *string
+		if result.QueueID != "" {
+			queueID = &result.QueueID
+		}
 		s.messages.Create(ctx, &repository.Message{
 			DomainID:   domain.ID,
 			MessageID:  result.MessageID,
@@ -336,6 +340,7 @@ func (s *Server) sendMessage(r *http.Request, req sendRequest, adminID, adminRol
 			Recipients: allRecipients(req.To, req.CC, req.BCC),
 			Subject:    req.Subject,
 			Status:     "sent",
+			QueueID:    queueID,
 			CreatedAt:  time.Now().UTC(),
 		})
 	}

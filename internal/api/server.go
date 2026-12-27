@@ -319,7 +319,7 @@ func New(db *pgxpool.Pool, vk valkey.Client, cfg Config, logger *slog.Logger) *S
 
 	// Initialize Postfix log tailer if a log path is configured. The tailer
 	// resolves Postfix queue_ids back to RFC 5322 Message-IDs and emits
-	// mail.delivered / mail.bounced webhooks for outbound messages.
+	// mail.delivered / mail.bounced / mail.failed webhooks for outbound messages.
 	if cfg.PostfixLogPath != "" {
 		tailerLogger := logger.With("component", "postfix-log-tailer")
 		emitter := postfixlog.NewWebhookEmitter(s.messages, s.webhookDispatcher, s.mailStats, tailerLogger)
@@ -822,12 +822,24 @@ func (s *Server) StopImportWorker() {
 }
 
 // StartPostfixLogTailer begins tailing the Postfix mail log for delivery
-// and bounce events that get translated into mail.delivered / mail.bounced
-// webhook dispatches. No-op when PostfixLogPath is unset.
+// and bounce events that get translated into mail.delivered / mail.bounced /
+// mail.failed webhook dispatches. No-op when PostfixLogPath is unset.
 func (s *Server) StartPostfixLogTailer() {
-	if s.postfixTailer != nil {
-		s.postfixTailer.Start()
+	if s.postfixTailer == nil {
+		return
 	}
+	// Mail can wait in the queue for days. The log names the Message-ID only
+	// when a message arrives, so pass on what was sent before this start.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	open, err := s.messages.OpenQueueIDs(ctx)
+	if err != nil {
+		s.logger.Warn("delivery reports for mail queued before this start may be missing", "error", err)
+	}
+	for queueID, messageID := range open {
+		s.postfixTailer.Remember(queueID, messageID)
+	}
+	s.postfixTailer.Start()
 }
 
 // StopPostfixLogTailer stops the Postfix log tailer if running.

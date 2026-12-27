@@ -79,7 +79,7 @@ func (s *Server) recordEngagement(r *http.Request, messageID, eventType, targetU
 	if s.emailEvents == nil || s.messages == nil {
 		return
 	}
-	msg, _ := s.messages.GetByMessageID(r.Context(), messageID)
+	msg, _ := s.messages.GetOutboundByMessageID(r.Context(), messageID)
 	if msg == nil {
 		return
 	}
@@ -180,7 +180,7 @@ func (s *Server) handleMessageEngagement(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	msg, err := s.messages.GetByMessageID(r.Context(), messageID)
+	msg, err := s.messages.GetOutboundByMessageID(r.Context(), messageID)
 	if err != nil {
 		s.logger.Error("lookup message failed", "error", err)
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to look up message")
@@ -213,7 +213,7 @@ func (s *Server) handleMessageEngagementEvents(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	msg, err := s.messages.GetByMessageID(r.Context(), messageID)
+	msg, err := s.messages.GetOutboundByMessageID(r.Context(), messageID)
 	if err != nil {
 		s.logger.Error("lookup message failed", "error", err)
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to look up message")
