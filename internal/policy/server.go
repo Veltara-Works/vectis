@@ -53,7 +53,23 @@ type Backend interface {
 	// the implementation logs its own errors and never returns one (a failed
 	// suspend must not turn into a tempfail for the triggering message).
 	AutoSuspend(ctx context.Context, mailboxID, domainID, reason string, hourlyCount int64)
+
+	// SenderAllowed reports whether login may use sender as its envelope
+	// address: its own address, or an alias or catch-all that delivers to it.
+	SenderAllowed(ctx context.Context, login, sender string) (bool, error)
+
+	// SenderMismatch records a send whose sender isn't the login's. refused is
+	// true when it was rejected. Called at most once a day per login and sender.
+	// Best-effort, like AutoSuspend.
+	SenderMismatch(ctx context.Context, mailboxID, domainID, login, sender string, refused bool)
 }
+
+// SenderCheck modes.
+const (
+	SenderCheckOff     = "off"
+	SenderCheckReport  = "report"  // log and record a mismatch, send anyway
+	SenderCheckEnforce = "enforce" // refuse a mismatch
+)
 
 // Warmup applies the IP warmup daily limit. Only recipients outside this
 // server count: local deliveries never touch the sending IP's reputation.
@@ -91,9 +107,14 @@ type Config struct {
 	// Timeout bounds each backend evaluation. Defaults to 5s.
 	Timeout time.Duration
 	// OnReject, when set, is called once per rejected or deferred message with
-	// the reason label ("suspended", "rate_limit" or "warmup_limit"). Used for
-	// metrics; optional.
+	// the reason label ("suspended", "sender_mismatch", "rate_limit" or
+	// "warmup_limit"). Used for metrics; optional.
 	OnReject func(reason string)
+	// SenderCheck is what happens when a login sends as an address that isn't
+	// its own: SenderCheckReport or SenderCheckEnforce. Anything else is off.
+	SenderCheck string
+	// OnSenderMismatch, when set, is called for every mismatched message.
+	OnSenderMismatch func(refused bool)
 	// Warmup, when set, enforces the IP warmup daily limit: external
 	// recipients are counted at RCPT and reserved at DATA, and a message over
 	// the limit gets a 452 deferral. This needs the policy attached at the RCPT
@@ -137,7 +158,17 @@ type Server struct {
 	pending    map[string]*pendingMessage // keyed by pendingKey
 	maxPending int
 	now        func() time.Time
+
+	mismatchMu sync.Mutex
+	mismatches map[string]time.Time // login+sender -> last recorded
 }
+
+// Bounds on how often a repeated mismatch is recorded, and on the table that
+// remembers them. Over maxMismatches, new pairs still count in the metric.
+const (
+	mismatchTTL   = 24 * time.Hour
+	maxMismatches = 10000
+)
 
 // New builds a policy server. It does not bind a listener until Start.
 func New(backend Backend, cfg Config, logger *slog.Logger) *Server {
@@ -145,7 +176,8 @@ func New(backend Backend, cfg Config, logger *slog.Logger) *Server {
 		cfg.Timeout = 5 * time.Second
 	}
 	return &Server{cfg: cfg, backend: backend, logger: logger, conns: make(map[net.Conn]struct{}),
-		pending: make(map[string]*pendingMessage), maxPending: maxPending, now: time.Now}
+		pending: make(map[string]*pendingMessage), maxPending: maxPending, now: time.Now,
+		mismatches: make(map[string]time.Time)}
 }
 
 // Start binds the listener and serves connections in the background. It returns
@@ -349,6 +381,11 @@ func (s *Server) evaluate(ctx context.Context, attrs map[string]string) string {
 		return rejectAction("Sending from this mailbox is suspended" + reasonSuffix(reason))
 	}
 
+	if refused := s.checkSender(ctx, mailboxID, domainID, login, attrs["sender"]); refused {
+		s.onReject("sender_mismatch")
+		return rejectAction("Sender address rejected: not owned by the login used. If it is your address, ask your administrator to add it as an alias of your mailbox")
+	}
+
 	// The warmup limit comes before the rate check, so a message deferred for
 	// warmup isn't charged to the mailbox's hourly rate: a client retrying
 	// after each 452 could otherwise get the mailbox auto-suspended.
@@ -376,6 +413,60 @@ func (s *Server) evaluate(ctx context.Context, attrs map[string]string) string {
 	}
 
 	return actionOK
+}
+
+// checkSender applies Config.SenderCheck and reports whether to refuse the
+// message. The null sender (bounces, read receipts) is always allowed. A lookup
+// error allows the message: this check must never stop legitimate mail.
+func (s *Server) checkSender(ctx context.Context, mailboxID, domainID, login, sender string) bool {
+	enforce := s.cfg.SenderCheck == SenderCheckEnforce
+	if !enforce && s.cfg.SenderCheck != SenderCheckReport {
+		return false
+	}
+	sender = strings.ToLower(strings.TrimSpace(sender))
+	if sender == "" || sender == login {
+		return false
+	}
+	allowed, err := s.backend.SenderAllowed(ctx, login, sender)
+	if err != nil {
+		s.logger.Error("policy: sender check failed, allowing", "login", login, "error", err)
+		return false
+	}
+	if allowed {
+		return false
+	}
+	if s.cfg.OnSenderMismatch != nil {
+		s.cfg.OnSenderMismatch(enforce)
+	}
+	if s.firstMismatch(login + "|" + sender) {
+		s.logger.Warn("policy: login sent as an address it doesn't own",
+			"login", login, "sender", sanitizeText(sender), "refused", enforce)
+		s.backend.SenderMismatch(ctx, mailboxID, domainID, login, sanitizeText(sender), enforce)
+	}
+	return enforce
+}
+
+// firstMismatch reports whether this pair hasn't been recorded in mismatchTTL,
+// and remembers it.
+func (s *Server) firstMismatch(key string) bool {
+	s.mismatchMu.Lock()
+	defer s.mismatchMu.Unlock()
+	now := s.now()
+	if last, ok := s.mismatches[key]; ok && now.Sub(last) < mismatchTTL {
+		return false
+	}
+	if len(s.mismatches) >= maxMismatches {
+		for k, t := range s.mismatches {
+			if now.Sub(t) >= mismatchTTL {
+				delete(s.mismatches, k)
+			}
+		}
+		if len(s.mismatches) >= maxMismatches {
+			return false
+		}
+	}
+	s.mismatches[key] = now
+	return true
 }
 
 // pendingKey identifies a message across policy requests: Postfix's

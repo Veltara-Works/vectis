@@ -80,6 +80,7 @@ func TestValidateConfig_FieldRules(t *testing.T) {
 		{"regexp metachar in strip header", func(c *config.VectisConfig) {
 			c.Postfix.StripSubmissionExtraHeaders = []string{"Subject+"}
 		}, "postfix.strip_submission_extra_headers[0]"},
+		{"mistyped sender check", func(c *config.VectisConfig) { c.Postfix.SenderCheck = "enforced" }, "postfix.sender_check"},
 		{"empty mail location", func(c *config.VectisConfig) { c.Dovecot.MailLocation = "" }, "dovecot.mail_location"},
 		{"zero quota", func(c *config.VectisConfig) { c.Dovecot.QuotaDefaultMB = 0 }, "dovecot.quota_default_mb"},
 		{"backup enabled without schedule", func(c *config.VectisConfig) { c.Backup = config.BackupConfig{Enabled: true} }, "backup.schedule"},

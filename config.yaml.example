@@ -112,6 +112,18 @@ postfix:
   # strip_submission_extra_headers:
   #   - X-Mailer
   #   - User-Agent
+  # What to do when someone signed in on 587/465 sends as an address that isn't
+  # theirs, i.e. neither their mailbox nor an alias that delivers to it:
+  #   report   record it (an abuse event and a log line) and send the message
+  #   enforce  refuse the message
+  #   off      don't check
+  # A catch-all that delivers to them also counts. This looks at the envelope
+  # sender. A From header that differs is only reported, in every mode.
+  # Before choosing enforce, look through the recorded events and add an alias
+  # for every address someone really does send from. Default: report.
+  # Versions before v0.1.70 don't know this setting and won't start with it:
+  # remove the line before going back to one.
+  # sender_check: report
 
 # Dovecot IMAP / LDA settings.
 dovecot:

@@ -31,7 +31,17 @@ type fakeBackend struct {
 	autoSuspendCalled  bool
 	autoSuspendReason  string
 	autoSuspendMailbox string
+
+	senderAllowed bool
+	senderErr     error
+	mismatches    int
 }
+
+func (f *fakeBackend) SenderAllowed(_ context.Context, _, _ string) (bool, error) {
+	return f.senderAllowed, f.senderErr
+}
+
+func (f *fakeBackend) SenderMismatch(_ context.Context, _, _, _, _ string, _ bool) { f.mismatches++ }
 
 func (f *fakeBackend) ResolveLogin(_ context.Context, _ string) (string, string, bool, error) {
 	return f.resolveID, f.resolveDom, f.resolveFound, f.resolveErr

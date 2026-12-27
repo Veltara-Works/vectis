@@ -44,7 +44,13 @@ var (
 		Namespace: namespace,
 		Name:      "submission_policy_rejects_total",
 		Help:      "Total authenticated-submission (587/465) sends rejected by the Postfix policy server",
-	}, []string{"reason"}) // "suspended", "rate_limit"
+	}, []string{"reason"}) // "suspended", "sender_mismatch", "rate_limit", "warmup_limit"
+
+	SubmissionSenderMismatches = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "submission_sender_mismatches_total",
+		Help:      "Total authenticated-submission messages whose sender isn't an address of the login used",
+	}, []string{"refused"})
 
 	WarmupDeferrals = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace,
@@ -110,6 +116,7 @@ func init() {
 		EmailsBounced,
 		EmailsSendSuspended,
 		SubmissionPolicyRejects,
+		SubmissionSenderMismatches,
 		WarmupDeferrals,
 		WebhookDeliveries,
 		APIRequests,

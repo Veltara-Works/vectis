@@ -179,12 +179,7 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	}
 	done()
 
-	// Step 5: Fail2ban
-	printStep("Configuring Fail2ban")
-	configureFail2ban(cmd, run)
-	done()
-
-	// Step 6: Move generated docker-compose.yml into place. Must happen before
+	// Step 5: Move generated docker-compose.yml into place. Must happen before
 	// any `docker compose -f` invocation below. Always writes to the canonical
 	// /etc/vectis location so the orchestrator, backup flow, `vectis update`,
 	// ops runbooks, and manual operators all share a single compose path.
@@ -205,7 +200,7 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	}
 	done()
 
-	// Step 7: Pull container images. Doing this before `up` keeps timing
+	// Step 6: Pull container images. Doing this before `up` keeps timing
 	// failures separate from health-wait failures.
 	printStep("Pulling container images")
 	// A failed pull isn't fatal: the `up` steps below pull any image that is
@@ -218,7 +213,7 @@ func runInstall(cmd *cobra.Command, args []string) error {
 		done()
 	}
 
-	// Step 8: Bring up Postgres alone and block until it's healthy. Postgres
+	// Step 7: Bring up Postgres alone and block until it's healthy. Postgres
 	// must be reachable before migrations can run, and the bootstrap script
 	// (init-users.sh) creates the vectis_api role on the same first start.
 	printStep("Starting Postgres and waiting for it to become healthy")
@@ -227,7 +222,7 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	}
 	done()
 
-	// Step 9: Run database migrations inside a one-shot api container on the
+	// Step 8: Run database migrations inside a one-shot api container on the
 	// vectis-data network. The host cannot reach Postgres directly because
 	// vectis-data is `internal: true` — Docker silently drops any port
 	// publish from internal networks, so all DB-touching bootstrap work
@@ -245,7 +240,7 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	}
 	done()
 
-	// Step 10: Seed the initial admin account via the same one-shot path.
+	// Step 9: Seed the initial admin account via the same one-shot path.
 	// `vectis admin init` is idempotent: no-op if the admin already exists,
 	// otherwise creates it (and prints a generated password when the secrets
 	// file still carries the placeholder). We capture the output, parse the
@@ -269,7 +264,7 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	generatedAdminPassword := parseAdminPassword(adminOut.String())
 	done()
 
-	// Step 11: Bring up the rest of the stack. Postgres is already healthy;
+	// Step 10: Bring up the rest of the stack. Postgres is already healthy;
 	// `up -d` against the same compose file is a no-op for it and starts
 	// everything else.
 	printStep("Starting remaining services")
@@ -277,6 +272,14 @@ func runInstall(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout())
 		fmt.Fprintf(cmd.ErrOrStderr(), "\nWarning: failed to start services: %s\n", err)
 		fmt.Fprintln(cmd.ErrOrStderr(), "You can start manually: docker compose -f "+composeDst+" up -d")
+	}
+	done()
+
+	// Step 11: Fail2ban. After the stack is up: the mail jail reads the log
+	// Postfix creates and bans in a firewall chain Docker creates.
+	printStep("Configuring Fail2ban")
+	if err := configureFail2ban(run, 30*time.Second); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "\nWarning: Fail2ban: %s\nTo retry: vectis fail2ban setup\n", err)
 	}
 	done()
 
@@ -692,61 +695,6 @@ func dockerRunAPI(image string, args ...string) []string {
 		"--entrypoint", args[0],
 		image,
 	}, args[1:]...)
-}
-
-// configureFail2ban installs and configures Fail2ban with jails for SSH and
-// Postfix SASL brute-force protection. This is a host-level security measure
-// per Architecture v1.4 §4.
-func configureFail2ban(cmd *cobra.Command, run func(*exec.Cmd) error) {
-	// Check if fail2ban is installed.
-	if _, err := exec.LookPath("fail2ban-client"); err != nil {
-		// Try to install it. Noninteractive: without a terminal debconf
-		// prints "unable to initialize frontend: Dialog" and falls back anyway.
-		installCmd := exec.Command("apt-get", "install", "-y", "-qq", "fail2ban")
-		installCmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
-		if err := run(installCmd); err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "\nWarning: could not install fail2ban: %s\n", err)
-			return
-		}
-	}
-
-	// Write Vectis-specific jail configuration.
-	jailConfig := `# Vectis Mail Server — Fail2ban jail configuration
-# Protects SSH and SMTP from brute-force attacks
-
-[sshd]
-enabled  = true
-port     = ssh
-filter   = sshd
-logpath  = /var/log/auth.log
-maxretry = 5
-bantime  = 3600
-findtime = 600
-
-[postfix-sasl]
-enabled  = true
-port     = smtp,465,submission
-filter   = postfix[mode=auth]
-logpath  = /var/lib/docker/containers/*vectis-postfix*/*-json.log
-maxretry = 5
-bantime  = 3600
-findtime = 600
-`
-	jailPath := "/etc/fail2ban/jail.d/vectis.conf"
-	if err := os.MkdirAll("/etc/fail2ban/jail.d", 0755); err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "\nWarning: could not create fail2ban directory: %s\n", err)
-		return
-	}
-	if err := os.WriteFile(jailPath, []byte(jailConfig), 0644); err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "\nWarning: could not write fail2ban config: %s\n", err)
-		return
-	}
-
-	// Restart fail2ban to apply.
-	restartCmd := exec.Command("systemctl", "restart", "fail2ban")
-	if err := restartCmd.Run(); err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "\nWarning: could not restart fail2ban: %s\n", err)
-	}
 }
 
 // generateRandomPassword returns a hex-encoded random password carrying nbytes

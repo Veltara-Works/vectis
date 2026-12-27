@@ -48,6 +48,13 @@ func (r *ValidationResult) AddWarning(field, message string) {
 	})
 }
 
+// ValidateSenderCheck checks postfix.sender_check.
+func ValidateSenderCheck(p PostfixConfig, r *ValidationResult) {
+	if _, ok := p.SenderCheckMode(); !ok {
+		r.AddError("postfix.sender_check", `must be "report", "enforce" or "off"`)
+	}
+}
+
 // ValidateConfig checks a VectisConfig for structural and semantic problems.
 func ValidateConfig(cfg *VectisConfig) *ValidationResult {
 	r := &ValidationResult{}
@@ -102,6 +109,7 @@ func ValidateConfig(cfg *VectisConfig) *ValidationResult {
 
 	// postfix.strip_submission_extra_headers
 	ValidateStripHeaders("postfix.strip_submission_extra_headers", cfg.Postfix.StripSubmissionExtraHeaders, r)
+	ValidateSenderCheck(cfg.Postfix, r)
 
 	// dovecot.quota_default_mb
 	if cfg.Dovecot.QuotaDefaultMB <= 0 {
