@@ -278,8 +278,8 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	// Step 11: Fail2ban. After the stack is up: the mail jail reads the log
 	// Postfix creates and bans in a firewall chain Docker creates.
 	printStep("Configuring Fail2ban")
-	if err := configureFail2ban(cmd.ErrOrStderr(), run, 30*time.Second); err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "\nWarning: Fail2ban is not set up: %s\nTo retry: vectis fail2ban setup\n", err)
+	if err := configureFail2ban(run, 30*time.Second); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "\nWarning: Fail2ban: %s\nTo retry: vectis fail2ban setup\n", err)
 	}
 	done()
 

@@ -511,11 +511,11 @@ Sets up Fail2ban on the host for SSH and mailbox logins. `vectis install` does t
 |----------|-------|
 | **Input** | None. Must run as root on the host |
 | **Output** | Confirmation, and how to list blocked addresses |
-| **Side effects** | Installs Fail2ban if missing; writes `jail.d/vectis.conf`, `filter.d/vectis-postfix.conf` and `action.d/vectis-docker-user.conf` under `/etc/fail2ban`, and a systemd drop-in; restarts Fail2ban. `/etc/fail2ban/jail.local` is not touched and overrides these |
-| **Exit code 0** | Fail2ban is running with the jails loaded |
-| **Exit code 1** | Not root, or Fail2ban could not be installed or started |
+| **Side effects** | Installs Fail2ban if missing; writes `jail.d/vectis.conf`, `filter.d/vectis-postfix.conf` and `action.d/vectis-docker-user.conf` under `/etc/fail2ban`, and a systemd drop-in; restarts Fail2ban. `/etc/fail2ban/jail.local` is not touched, and any option set there wins |
+| **Exit code 0** | Both jails are running |
+| **Exit code 1** | Not root, Fail2ban could not be installed or started, or only SSH is protected (no Postfix log yet, no `DOCKER-USER` chain, or the mail jail failed to start). The message says which |
 
-An address with 10 refused SMTP logins in a day is dropped on 465, 587, 993, 995 and 4190 for an hour, doubling for repeat offenders up to a week. Port 25 is never blocked. IMAP and POP3 failures aren't counted. IPv6 clients can't be banned, because Docker presents them to the containers as its own gateway address.
+An address with 10 refused SMTP logins in a day is dropped on 465, 587, 993, 995 and 4190 for an hour, doubling for repeat offenders up to a week. Port 25 is never blocked. IMAP and POP3 failures aren't counted. A login refused because Dovecot can't reach its database does count, because Postfix logs it like a wrong password. IPv6 clients can't be banned, because Docker presents them to the containers as its own gateway address.
 
 ---
 

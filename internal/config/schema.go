@@ -166,6 +166,17 @@ type PostfixConfig struct {
 	SenderCheck string `yaml:"sender_check"`
 }
 
+// SenderCheckMode returns SenderCheck normalised, with ok=false when it isn't a
+// known value. A typo then means "report", never a silent "off".
+func (p PostfixConfig) SenderCheckMode() (mode string, ok bool) {
+	switch mode = strings.ToLower(strings.TrimSpace(p.SenderCheck)); mode {
+	case "off", "report", "enforce":
+		return mode, true
+	default:
+		return "report", mode == ""
+	}
+}
+
 // InboundNotifySkipSpamEnabled reports whether the inbound notification should
 // be suppressed for spam-flagged mail. Absent (nil) means enabled — the
 // default-on behaviour, so existing installs get it on upgrade. Mirrors

@@ -165,8 +165,12 @@ func (s *Server) StartPolicyServer() {
 			vectismetrics.SubmissionSenderMismatches.WithLabelValues(strconv.FormatBool(refused)).Inc()
 		},
 	}
-	if s.cfg != nil && s.cfg.Postfix.SenderCheck != "" {
-		cfg.SenderCheck = s.cfg.Postfix.SenderCheck
+	if s.cfg != nil {
+		mode, ok := s.cfg.Postfix.SenderCheckMode()
+		if !ok {
+			s.logger.Error("unknown postfix.sender_check, using report", "value", s.cfg.Postfix.SenderCheck)
+		}
+		cfg.SenderCheck = mode
 	}
 	if s.warmupManager != nil {
 		cfg.Warmup = policyWarmup{s: s}

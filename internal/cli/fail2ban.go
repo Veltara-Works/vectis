@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,13 +22,14 @@ const defaultMailLog = "/var/lib/docker/volumes/vectis_postfix-logs/_data/mail.l
 
 // fail2banFilter matches a refused SMTP login in the Postfix log. It is anchored
 // at the start of the line, before anything the client can choose. Failures on
-// our side ("Connection lost to authentication server", "Temporary
-// authentication failure") don't count. Loopback and Docker addresses are never
+// our side ("Connection lost to authentication server" and so on) don't count,
+// except when Dovecot is up and its database isn't: Postfix logs that exactly
+// like a wrong password. Loopback and Docker addresses are never
 // matched: webmail signs in from one, and Docker presents every IPv6 client as
 // one, so a ban would hit everybody behind it.
 const fail2banFilter = `# Vectis Mail Server: refused SMTP logins (written by "vectis fail2ban setup")
 [Definition]
-failregex = ^\s*\S+ postfix/(?:submission/|smtps/)?smtpd\[\d+\]: warning: [^\[]*\[<HOST>\]: SASL \S+ authentication failed: (?!Connection lost|Temporary)
+failregex = ^\s*\S+ postfix/(?:submission/|smtps/)?smtpd\[\d+\]: warning: [^\[]*\[<HOST>\]: SASL \S+ authentication failed: (?!Connection lost|Can't connect|Authentication backend error|Temporary)
 ignoreregex = ^\s*\S+ postfix/\S+: warning: [^\[]*\[(?:127\.|::1\]|172\.(?:1[6-9]|2\d|3[01])\.)
 `
 
@@ -138,27 +138,41 @@ func findMailLog(wait time.Duration) string {
 }
 
 // setupFail2ban writes the Vectis jails and restarts Fail2ban. root is "/"
-// outside tests. warn takes problems that leave part of the protection off.
-func setupFail2ban(root, sshPorts, mailLog string, restart func() error, warn io.Writer) error {
-	files := []struct{ path, content string }{
-		{"etc/fail2ban/filter.d/vectis-postfix.conf", fail2banFilter},
-		{"etc/fail2ban/action.d/vectis-docker-user.conf", fail2banAction},
-		{"etc/systemd/system/fail2ban.service.d/vectis.conf", fail2banDropIn},
-		{"etc/fail2ban/jail.d/vectis.conf", fail2banJail(sshPorts, mailLog)},
-	}
-	for _, f := range files {
-		p := filepath.Join(root, f.path)
+// outside tests. noMail, when set, is why the mail jail can't be used. SSH stays
+// protected whatever happens to the mail jail: one bad jail stops Fail2ban
+// starting at all, so if the restart fails it is taken out again. The error is
+// nil only when both jails are up.
+func setupFail2ban(root, sshPorts, mailLog string, noMail error, restart func() error) error {
+	write := func(path, content string) error {
+		p := filepath.Join(root, path)
 		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(p, []byte(f.content), 0644); err != nil {
-			return err
+		return os.WriteFile(p, []byte(content), 0644)
+	}
+	const jailPath = "etc/fail2ban/jail.d/vectis.conf"
+	if noMail == nil {
+		for _, f := range []struct{ path, content string }{
+			{"etc/fail2ban/filter.d/vectis-postfix.conf", fail2banFilter},
+			{"etc/fail2ban/action.d/vectis-docker-user.conf", fail2banAction},
+			{"etc/systemd/system/fail2ban.service.d/vectis.conf", fail2banDropIn},
+			{jailPath, fail2banJail(sshPorts, mailLog)},
+		} {
+			if err := write(f.path, f.content); err != nil {
+				return err
+			}
+		}
+		if noMail = restart(); noMail == nil {
+			return nil
 		}
 	}
-	if mailLog == "" {
-		fmt.Fprintln(warn, "\nWarning: the Postfix log doesn't exist yet, so only SSH is protected. Once mail is running, run: vectis fail2ban setup")
+	if err := write(jailPath, fail2banJail(sshPorts, "")); err != nil {
+		return err
 	}
-	return restart()
+	if err := restart(); err != nil {
+		return err
+	}
+	return fmt.Errorf("only SSH is protected, not mailbox logins: %w", noMail)
 }
 
 func restartFail2ban() error {
@@ -166,25 +180,32 @@ func restartFail2ban() error {
 	if out, err := exec.Command("systemctl", "restart", "fail2ban").CombinedOutput(); err != nil {
 		return fmt.Errorf("restart fail2ban: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	// systemctl returns before the jails are up, and a jail can fail on its own.
-	jail := "sshd"
+	// systemctl returns before the jails are up, and Fail2ban only logs it when
+	// a jail's firewall rule can't be added.
+	checks := [][]string{{"fail2ban-client", "status", "sshd"}}
 	if raw, err := os.ReadFile("/etc/fail2ban/jail.d/vectis.conf"); err == nil && strings.Contains(string(raw), "[vectis-mail]") {
-		jail = "vectis-mail"
+		checks = append(checks, []string{"fail2ban-client", "status", "vectis-mail"},
+			[]string{"iptables", "-w", "-C", "DOCKER-USER", "-p", "tcp", "-m", "multiport", "--dports", mailPorts, "-j", "f2b-vectis-mail"})
 	}
-	var out []byte
-	var err error
-	for range 15 {
-		if out, err = exec.Command("fail2ban-client", "status", jail).CombinedOutput(); err == nil {
-			return nil
+	deadline := time.Now().Add(15 * time.Second)
+	for _, c := range checks {
+		for {
+			out, err := exec.Command(c[0], c[1:]...).CombinedOutput()
+			if err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("%s: %s (see /var/log/fail2ban.log)", strings.Join(c, " "), strings.TrimSpace(string(out)))
+			}
+			time.Sleep(time.Second)
 		}
-		time.Sleep(time.Second)
 	}
-	return fmt.Errorf("jail %s did not start: %s (see /var/log/fail2ban.log)", jail, strings.TrimSpace(string(out)))
+	return nil
 }
 
 // configureFail2ban installs Fail2ban if needed and sets up the SSH and mail
 // login jails. This is a host-level security measure per Architecture v1.4 §4.
-func configureFail2ban(errOut io.Writer, run func(*exec.Cmd) error, logWait time.Duration) error {
+func configureFail2ban(run func(*exec.Cmd) error, logWait time.Duration) error {
 	if _, err := exec.LookPath("fail2ban-client"); err != nil {
 		// Noninteractive: without a terminal debconf prints "unable to
 		// initialize frontend: Dialog" and falls back anyway.
@@ -194,14 +215,15 @@ func configureFail2ban(errOut io.Writer, run func(*exec.Cmd) error, logWait time
 			return fmt.Errorf("could not install fail2ban: %w", err)
 		}
 	}
+	var noMail error
 	mailLog := findMailLog(logWait)
-	if mailLog != "" {
-		if err := exec.Command("iptables", "-w", "-n", "-L", "DOCKER-USER").Run(); err != nil {
-			return errors.New("the DOCKER-USER firewall chain is missing, so mail logins can't be protected: is Docker running with iptables enabled?")
-		}
+	if mailLog == "" {
+		noMail = errors.New("the Postfix log doesn't exist yet, so run this again once mail is running")
+	} else if err := exec.Command("iptables", "-w", "-n", "-L", "DOCKER-USER").Run(); err != nil {
+		noMail = errors.New("the DOCKER-USER firewall chain is missing: is Docker running with iptables enabled?")
 	}
 	sshd, _ := exec.Command("sshd", "-T").Output()
-	return setupFail2ban("/", parseSSHPorts(string(sshd)), mailLog, restartFail2ban, errOut)
+	return setupFail2ban("/", parseSSHPorts(string(sshd)), mailLog, noMail, restartFail2ban)
 }
 
 var fail2banCmd = &cobra.Command{
@@ -235,7 +257,7 @@ add it to "ignoreip" there. To lift a ban:
 			}
 			return nil
 		}
-		if err := configureFail2ban(cmd.ErrOrStderr(), run, 0); err != nil {
+		if err := configureFail2ban(run, 0); err != nil {
 			return err
 		}
 		fmt.Fprintln(cmd.OutOrStdout(), "Fail2ban is set up. To see who is blocked: fail2ban-client status vectis-mail")

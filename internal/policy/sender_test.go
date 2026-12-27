@@ -50,6 +50,17 @@ func TestSenderCheck(t *testing.T) {
 	}
 }
 
+// A login with no mailbox (a mailbox-less API sender) has nothing to compare.
+func TestSenderCheckSkipsUnknownLogin(t *testing.T) {
+	b := &fakeBackend{}
+	s := testServer(b, Config{SenderCheck: SenderCheckEnforce})
+	got := s.evaluate(context.Background(), map[string]string{"protocol_state": "DATA",
+		"sasl_username": "app@example.com", "sender": "ceo@example.com"})
+	if strings.HasPrefix(got, "554") || b.mismatches != 0 {
+		t.Errorf("action %q, recorded %d", got, b.mismatches)
+	}
+}
+
 func TestSenderMismatchRecordedOncePerDay(t *testing.T) {
 	b := &fakeBackend{resolveID: "m1", resolveFound: true}
 	counted := 0

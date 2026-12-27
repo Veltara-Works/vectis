@@ -55,7 +55,7 @@ type Backend interface {
 	AutoSuspend(ctx context.Context, mailboxID, domainID, reason string, hourlyCount int64)
 
 	// SenderAllowed reports whether login may use sender as its envelope
-	// address: its own address, or an alias that delivers to it.
+	// address: its own address, or an alias or catch-all that delivers to it.
 	SenderAllowed(ctx context.Context, login, sender string) (bool, error)
 
 	// SenderMismatch records a send whose sender isn't the login's. refused is
@@ -383,7 +383,7 @@ func (s *Server) evaluate(ctx context.Context, attrs map[string]string) string {
 
 	if refused := s.checkSender(ctx, mailboxID, domainID, login, attrs["sender"]); refused {
 		s.onReject("sender_mismatch")
-		return rejectAction("Sender address rejected: not owned by the login used. Ask your administrator to add it as an alias of your mailbox")
+		return rejectAction("Sender address rejected: not owned by the login used. If it is your address, ask your administrator to add it as an alias of your mailbox")
 	}
 
 	// The warmup limit comes before the rate check, so a message deferred for

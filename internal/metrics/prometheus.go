@@ -79,7 +79,9 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	c.collectGauge(ctx, ch, c.adminsTotal, "SELECT COUNT(*) FROM admins")
 	c.collectGauge(ctx, ch, c.apiKeysActive, "SELECT COUNT(*) FROM api_keys WHERE active = true AND (expires_at IS NULL OR expires_at > NOW())")
 	c.collectGauge(ctx, ch, c.webhooksActive, "SELECT COUNT(*) FROM webhooks WHERE active = true")
-	c.collectGauge(ctx, ch, c.abuseUnresolved, "SELECT COUNT(*) FROM abuse_events WHERE resolved = false")
+	// Sender mismatches have their own counter. One misconfigured application
+	// records one every day, which would hold the "unresolved" alert on for good.
+	c.collectGauge(ctx, ch, c.abuseUnresolved, "SELECT COUNT(*) FROM abuse_events WHERE resolved = false AND event_type <> 'sender_mismatch'")
 
 	// DB pool stats.
 	stat := c.db.Stat()
