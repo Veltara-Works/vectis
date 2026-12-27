@@ -78,7 +78,7 @@ func (f *fakeSMTP) serve(c net.Conn) {
 				}
 			}
 			f.delivered.Add(1)
-			io.WriteString(c, "250 queued\r\n")
+			io.WriteString(c, "250 2.0.0 Ok: queued as 4BC1D2E3F\r\n") // Postfix's reply
 		case cmd == "QUIT":
 			io.WriteString(c, "221 bye\r\n")
 			return
@@ -120,8 +120,12 @@ func testMessage() *Message {
 func TestSend_UsesPrimaryWhenUp(t *testing.T) {
 	primary := newFakeSMTP(t, "220 primary", false)
 	fallback := newFakeSMTP(t, "220 fallback", false)
-	if _, err := testSender(primary.addr, fallback.addr).Send(testMessage()); err != nil {
+	res, err := testSender(primary.addr, fallback.addr).Send(testMessage())
+	if err != nil {
 		t.Fatalf("Send: %v", err)
+	}
+	if res.QueueID != "4BC1D2E3F" {
+		t.Errorf("queue id = %q, want the one from the server's reply", res.QueueID)
 	}
 	if primary.delivered.Load() != 1 {
 		t.Errorf("primary delivered %d, want 1", primary.delivered.Load())

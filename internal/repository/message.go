@@ -87,30 +87,12 @@ func (r *MessageRepo) GetByID(ctx context.Context, id string) (*Message, error) 
 	return &m, nil
 }
 
-// GetByMessageID retrieves a message by its RFC 5322 Message-ID. message_id is
-// not unique (an inbound copy and our outbound original can share one, and the
-// value is attacker-controllable on inbound), so the result is pinned to the
-// most recent row for determinism (audit P2-6) rather than an arbitrary one.
-func (r *MessageRepo) GetByMessageID(ctx context.Context, messageID string) (*Message, error) {
-	row := r.db.QueryRow(ctx,
-		`SELECT id, domain_id, mailbox_id, message_id, direction, sender, recipients, subject, size_bytes, status, spam_score, spam_action, queue_id, headers, created_at
-		 FROM messages WHERE message_id = $1 ORDER BY created_at DESC LIMIT 1`, messageID)
-
-	var m Message
-	if err := scanMessage(row, &m); err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("get message by message_id: %w", err)
-	}
-	return &m, nil
-}
-
 // GetOutboundByMessageID retrieves the most recent OUTBOUND message with the
-// given Message-ID. Used for ARF/FBL attribution (audit D-M3/P2-6): a complaint
-// may only be attributed to a message we actually sent, and message_id can
-// collide with an inbound copy, so the query filters on direction and pins to
-// the newest row for a deterministic answer.
+// given Message-ID. message_id is not unique: a message to an address on this
+// server also has an inbound row, and senders choose the value on inbound mail.
+// Complaints and open/click tracking are about mail we sent (audit D-M3/P2-6),
+// so the query filters on direction and pins to the newest row for a
+// deterministic answer.
 func (r *MessageRepo) GetOutboundByMessageID(ctx context.Context, messageID string) (*Message, error) {
 	row := r.db.QueryRow(ctx,
 		`SELECT id, domain_id, mailbox_id, message_id, direction, sender, recipients, subject, size_bytes, status, spam_score, spam_action, queue_id, headers, created_at
@@ -124,6 +106,54 @@ func (r *MessageRepo) GetOutboundByMessageID(ctx context.Context, messageID stri
 		return nil, fmt.Errorf("get outbound message by message_id: %w", err)
 	}
 	return &m, nil
+}
+
+// GetOutboundByQueueID retrieves the outbound message that Postfix accepted
+// under queueID. The Message-ID has to match too, because queue ids are reused;
+// the Message-ID alone isn't enough, because other mail can carry the same one.
+func (r *MessageRepo) GetOutboundByQueueID(ctx context.Context, queueID, messageID string) (*Message, error) {
+	row := r.db.QueryRow(ctx,
+		`SELECT id, domain_id, mailbox_id, message_id, direction, sender, recipients, subject, size_bytes, status, spam_score, spam_action, queue_id, headers, created_at
+		 FROM messages WHERE message_id = $1 AND queue_id = $2 AND direction = 'outbound' ORDER BY created_at DESC LIMIT 1`,
+		messageID, queueID)
+
+	var m Message
+	if err := scanMessage(row, &m); err != nil {
+		if err == pgx.ErrNoRows {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("get outbound message by queue_id: %w", err)
+	}
+	return &m, nil
+}
+
+// OpenQueueIDs returns queue_id → Message-ID for the outbound messages Postfix
+// may still be trying to deliver (it gives up after 5 days). The status is the
+// latest result for any recipient, so with several of them it doesn't tell
+// whether the others are done.
+func (r *MessageRepo) OpenQueueIDs(ctx context.Context) (map[string]string, error) {
+	rows, err := r.db.Query(ctx,
+		`SELECT queue_id, message_id FROM messages
+		 WHERE direction = 'outbound' AND queue_id IS NOT NULL
+		   AND created_at > NOW() - INTERVAL '6 days'
+		   AND (status IN ('sent', 'queued') OR cardinality(recipients) > 1)
+		 ORDER BY created_at DESC LIMIT 10000`)
+	if err != nil {
+		return nil, fmt.Errorf("list open queue ids: %w", err)
+	}
+	defer rows.Close()
+
+	open := make(map[string]string)
+	for rows.Next() {
+		var queueID, messageID string
+		if err := rows.Scan(&queueID, &messageID); err != nil {
+			return nil, fmt.Errorf("scan open queue id: %w", err)
+		}
+		if _, newer := open[queueID]; !newer {
+			open[queueID] = messageID
+		}
+	}
+	return open, rows.Err()
 }
 
 // List retrieves messages with filtering and pagination.

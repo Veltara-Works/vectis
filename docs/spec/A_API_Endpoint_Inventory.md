@@ -244,7 +244,7 @@ Domain scoping: handlers enforce that a session/api-key may only act on domains 
 | GET | /api/v1/tracking/messages/{messageID} | Per-message engagement summary | admin+ & Pro (FeatureAnalytics) |
 | GET | /api/v1/tracking/messages/{messageID}/events | Per-message engagement event stream | admin+ & Pro (FeatureAnalytics) |
 
-Webhook events emitted: `mail.queued`, `mail.delivered`, `mail.bounced`, `mail.deferred`, `mail.complained`, `mail.opened`, `mail.clicked` (all 7 firing on prod since 2026-04-19).
+Webhook events emitted: `mail.sent`, `mail.delivered`, `mail.bounced` (refused for good by the receiving server), `mail.failed` (given up after 5 days without success; `status` in the payload is `expired`), `mail.complained`, `mail.received`, `mail.received.full`. The delivery events come once per recipient and only for mail sent through the API. `mail.spam` can be subscribed to, but isn't emitted yet.
 
 ---
 

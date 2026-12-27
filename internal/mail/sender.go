@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/smtp"
 	"net/textproto"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -124,7 +125,14 @@ func (a Attachment) IsInline() bool { return a.ContentID != "" }
 // SendResult contains the result of a send operation.
 type SendResult struct {
 	MessageID string `json:"message_id"`
+	// QueueID is the id Postfix queued the message under. It ties Postfix's log
+	// lines to this submission. Empty if the reply didn't name one.
+	QueueID string `json:"queue_id,omitempty"`
 }
+
+// reQueuedAs finds the queue id in Postfix's reply to an accepted message:
+// "2.0.0 Ok: queued as 4BC1D2E3F".
+var reQueuedAs = regexp.MustCompile(`queued as ([0-9A-Za-z]+)`)
 
 // String formats the address as "Name <email>" or just "email".
 func (a Address) String() string {
@@ -178,30 +186,54 @@ func (s *Sender) Send(msg *Message) (*SendResult, error) {
 		}
 	}
 
-	wc, err := c.Data()
+	reply, err := sendData(c, raw)
 	if err != nil {
-		return nil, fmt.Errorf("smtp data: %w", err)
-	}
-	if _, err := wc.Write(raw); err != nil {
-		wc.Close()
-		return nil, fmt.Errorf("smtp write: %w", err)
-	}
-	if err := wc.Close(); err != nil {
-		return nil, fmt.Errorf("smtp close data: %w", err)
+		return nil, err
 	}
 	if err := c.Quit(); err != nil {
 		// Non-fatal — message was already accepted.
 		s.logger.Debug("smtp quit error (non-fatal)", "error", err)
 	}
 
+	res := &SendResult{MessageID: messageID}
+	if m := reQueuedAs.FindStringSubmatch(reply); m != nil {
+		res.QueueID = m[1]
+	}
 	s.logger.Info("message sent",
 		"message_id", messageID,
+		"queue_id", res.QueueID,
 		"via", addr,
 		"from", msg.From.Email,
 		"to_count", len(msg.To),
 		"subject", msg.Subject)
 
-	return &SendResult{MessageID: messageID}, nil
+	return res, nil
+}
+
+// sendData transmits the message and returns the server's final reply, which
+// (*smtp.Client).Data throws away.
+func sendData(c *smtp.Client, raw []byte) (string, error) {
+	id, err := c.Text.Cmd("DATA")
+	if err != nil {
+		return "", fmt.Errorf("smtp data: %w", err)
+	}
+	c.Text.StartResponse(id)
+	defer c.Text.EndResponse(id)
+	if _, _, err := c.Text.ReadResponse(354); err != nil {
+		return "", fmt.Errorf("smtp data: %w", err)
+	}
+	w := c.Text.DotWriter()
+	if _, err := w.Write(raw); err != nil {
+		return "", fmt.Errorf("smtp write: %w", err)
+	}
+	if err := w.Close(); err != nil {
+		return "", fmt.Errorf("smtp write: %w", err)
+	}
+	_, reply, err := c.Text.ReadResponse(250)
+	if err != nil {
+		return "", fmt.Errorf("smtp close data: %w", err)
+	}
+	return reply, nil
 }
 
 // validateHeaders rejects any header-bound field containing CR or LF (header

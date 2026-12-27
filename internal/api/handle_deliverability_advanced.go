@@ -313,7 +313,7 @@ func (s *Server) handleCreateFBLReport(w http.ResponseWriter, r *http.Request) {
 	// Try to link to domain/mailbox via the original message.
 	var domainID, mailboxID *string
 	if req.OriginalMessageID != "" && s.messages != nil {
-		msg, _ := s.messages.GetByMessageID(r.Context(), req.OriginalMessageID)
+		msg, _ := s.messages.GetOutboundByMessageID(r.Context(), req.OriginalMessageID)
 		if msg != nil {
 			domainID = &msg.DomainID
 			mailboxID = msg.MailboxID
