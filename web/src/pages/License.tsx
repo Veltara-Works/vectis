@@ -172,8 +172,11 @@ export default function LicensePage() {
     setError('')
     setSuccess('')
     try {
-      await api.removeLicense()
-      setSuccess('License removed. Server is now in Free tier.')
+      const after = await api.removeLicense()
+      // Only the keys saved on this page are removed: secrets.yaml may hold some too.
+      setSuccess(after.configured
+        ? 'The keys saved on this page were removed. This server now uses the keys in /etc/vectis/secrets.yaml.'
+        : 'License removed. Server is now in Free tier.')
       await load()
     } catch (e: unknown) {
       setError(extractError(e, 'Failed to remove license'))
@@ -202,9 +205,10 @@ export default function LicensePage() {
       {state?.status === 'past_due' && (
         <div className="alert alert-error" role="alert">
           <strong>Subscription past due — renew now.</strong> Your Vectis Mail
-          Pro subscription is past due. Pro features stay active during the grace
-          window, but will be locked if it isn't renewed. Update your billing to
-          keep Pro.
+          Pro subscription is past due.{' '}
+          {state.tier === 'free'
+            ? 'Pro features are locked until it is renewed. Update your billing to unlock Pro.'
+            : "Pro features stay active during the grace window, but will be locked if it isn't renewed. Update your billing to keep Pro."}
           <div style={{ marginTop: '0.5rem' }}>
             <button className="btn btn-sm" onClick={handleManageBilling}>
               Renew now
@@ -246,11 +250,24 @@ export default function LicensePage() {
                 Last verified with ValidonX: {new Date(state.last_check_at).toLocaleString()}
               </p>
             )}
-            {state.tier === 'free' && state.status && (
-              <p className="text-muted">
-                Pro isn't active on this license. To subscribe again, or to paste
-                the keys from a new subscription, click <strong>Remove license</strong> first.
-              </p>
+            {/* Only for a license that is over. A paused or past-due subscription
+                can still be resumed, which needs the keys that are here now. */}
+            {state.tier === 'free' && (state.status === 'canceled' || state.status === 'expired') && (
+              <div className="alert alert-info">
+                {state.from_db ? (
+                  <>
+                    This license has ended. To subscribe again, or to paste the keys
+                    from a new subscription, click <strong>Remove license</strong> first.
+                  </>
+                ) : (
+                  <>
+                    This license has ended. Its keys are set in{' '}
+                    <span className="mono">/etc/vectis/secrets.yaml</span> on the server. To
+                    use new keys, replace them there and restart the{' '}
+                    <span className="mono">vectis-api</span> container.
+                  </>
+                )}
+              </div>
             )}
             <div style={{ display: 'flex', gap: '0.5rem', marginTop: '1rem' }}>
               <button className="btn" onClick={handleRevalidate} disabled={submitting || removing}>
