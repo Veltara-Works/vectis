@@ -17,18 +17,23 @@ type fakeSMTP struct {
 	addr       string
 	greeting   string
 	rejectRcpt bool
+	reply      string // to the message, after DATA
 	sessions   atomic.Int32
 	delivered  atomic.Int32
 }
 
-func newFakeSMTP(t *testing.T, greeting string, rejectRcpt bool) *fakeSMTP {
+func newFakeSMTP(t *testing.T, greeting string, rejectRcpt bool, reply ...string) *fakeSMTP {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	f := &fakeSMTP{addr: ln.Addr().String(), greeting: greeting, rejectRcpt: rejectRcpt}
+	f := &fakeSMTP{addr: ln.Addr().String(), greeting: greeting, rejectRcpt: rejectRcpt,
+		reply: "250 2.0.0 Ok: queued as 4BC1D2E3F"} // as Postfix does
+	if len(reply) > 0 {
+		f.reply = reply[0]
+	}
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -78,7 +83,7 @@ func (f *fakeSMTP) serve(c net.Conn) {
 				}
 			}
 			f.delivered.Add(1)
-			io.WriteString(c, "250 2.0.0 Ok: queued as 4BC1D2E3F\r\n") // Postfix's reply
+			io.WriteString(c, f.reply+"\r\n")
 		case cmd == "QUIT":
 			io.WriteString(c, "221 bye\r\n")
 			return
@@ -132,6 +137,27 @@ func TestSend_UsesPrimaryWhenUp(t *testing.T) {
 	}
 	if fallback.sessions.Load() != 0 {
 		t.Errorf("fallback contacted %d times while the primary was up, want 0", fallback.sessions.Load())
+	}
+}
+
+func TestSend_ReplyToTheMessage(t *testing.T) {
+	for _, c := range []struct {
+		reply, queueID string
+		ok             bool
+	}{
+		{"250-2.0.0 Ok:\r\n250 2.0.0 queued as 4BC1D2E3F", "4BC1D2E3F", true},
+		{"250 2.0.0 Ok", "", true}, // accepted, even if it can't be followed up
+		{"451 4.3.0 Error: queue file write error", "", false},
+		{"554 5.7.1 Spam message rejected", "", false},
+	} {
+		srv := newFakeSMTP(t, "220 primary", false, c.reply)
+		res, err := testSender(srv.addr, "").Send(testMessage())
+		if (err == nil) != c.ok || (c.ok && res.QueueID != c.queueID) {
+			t.Errorf("%q: result %+v, error %v; want accepted %v, queue id %q", c.reply, res, err, c.ok, c.queueID)
+		}
+		if err != nil && !strings.Contains(err.Error(), c.reply[4:]) {
+			t.Errorf("error %q doesn't give the server's reason %q", err, c.reply[4:])
+		}
 	}
 }
 

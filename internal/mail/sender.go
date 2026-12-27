@@ -198,6 +198,9 @@ func (s *Sender) Send(msg *Message) (*SendResult, error) {
 	res := &SendResult{MessageID: messageID}
 	if m := reQueuedAs.FindStringSubmatch(reply); m != nil {
 		res.QueueID = m[1]
+	} else {
+		s.logger.Warn("the mail server's reply names no queue id, so nothing will report the delivery",
+			"message_id", messageID, "reply", reply)
 	}
 	s.logger.Info("message sent",
 		"message_id", messageID,

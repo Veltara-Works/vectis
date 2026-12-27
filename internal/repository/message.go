@@ -111,10 +111,13 @@ func (r *MessageRepo) GetOutboundByMessageID(ctx context.Context, messageID stri
 // GetOutboundByQueueID retrieves the outbound message that Postfix accepted
 // under queueID. The Message-ID has to match too, because queue ids are reused;
 // the Message-ID alone isn't enough, because other mail can carry the same one.
+// Mail stays in the queue for 5 days at most, so older messages can't be meant.
 func (r *MessageRepo) GetOutboundByQueueID(ctx context.Context, queueID, messageID string) (*Message, error) {
 	row := r.db.QueryRow(ctx,
 		`SELECT id, domain_id, mailbox_id, message_id, direction, sender, recipients, subject, size_bytes, status, spam_score, spam_action, queue_id, headers, created_at
-		 FROM messages WHERE message_id = $1 AND queue_id = $2 AND direction = 'outbound' ORDER BY created_at DESC LIMIT 1`,
+		 FROM messages WHERE message_id = $1 AND queue_id = $2 AND direction = 'outbound'
+		   AND created_at > NOW() - INTERVAL '7 days'
+		 ORDER BY created_at DESC LIMIT 1`,
 		messageID, queueID)
 
 	var m Message
@@ -130,14 +133,16 @@ func (r *MessageRepo) GetOutboundByQueueID(ctx context.Context, queueID, message
 // OpenQueueIDs returns queue_id → Message-ID for the outbound messages Postfix
 // may still be trying to deliver (it gives up after 5 days). The status is the
 // latest result for any recipient, so with several of them it doesn't tell
-// whether the others are done.
+// whether the others are done. The join lets Postgres go through the domains
+// with an index instead of reading the whole table.
 func (r *MessageRepo) OpenQueueIDs(ctx context.Context) (map[string]string, error) {
 	rows, err := r.db.Query(ctx,
-		`SELECT queue_id, message_id FROM messages
-		 WHERE direction = 'outbound' AND queue_id IS NOT NULL
-		   AND created_at > NOW() - INTERVAL '6 days'
-		   AND (status IN ('sent', 'queued') OR cardinality(recipients) > 1)
-		 ORDER BY created_at DESC LIMIT 10000`)
+		`SELECT m.queue_id, m.message_id
+		 FROM domains d JOIN messages m ON m.domain_id = d.id
+		 WHERE m.direction = 'outbound' AND m.queue_id IS NOT NULL
+		   AND m.created_at > NOW() - INTERVAL '6 days'
+		   AND (m.status IN ('sent', 'queued') OR cardinality(m.recipients) > 1)
+		 ORDER BY m.created_at DESC LIMIT 10000`)
 	if err != nil {
 		return nil, fmt.Errorf("list open queue ids: %w", err)
 	}

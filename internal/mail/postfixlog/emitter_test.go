@@ -50,6 +50,8 @@ func TestWebhookEmitter(t *testing.T) {
 		{"bounced", Event{Type: EventBounced, Status: "bounced"}, "mail.bounced", "bounced", "bounced"},
 		{"given up", Event{Type: EventFailed, Status: "expired"}, "mail.failed", "failed", "failed"},
 		{"deferred", Event{Type: EventDeferred, Status: "deferred"}, "", "queued", ""},
+		// Another address behind the same alias: only the status may need to change.
+		{"repeated", Event{Type: EventBounced, Status: "bounced", Repeated: true}, "", "bounced", ""},
 		// Someone else's mail with our Message-ID, e.g. sent back by a mailing list.
 		{"same Message-ID in other mail", Event{Type: EventBounced, Status: "bounced", QueueID: "FFFFFF"}, "", "", ""},
 		{"unknown Message-ID", Event{Type: EventDelivered, Status: "sent", MessageID: "other@x"}, "", "", ""},

@@ -12,14 +12,7 @@ import (
 // newTestTailer builds a Tailer without starting the goroutines, suitable
 // for unit testing processLine directly.
 func newTestTailer(handler Handler) *Tailer {
-	return &Tailer{
-		handler:  handler,
-		queueMap: make(map[string]queueEntry),
-		cap:      100,
-		ttl:      time.Hour,
-		stopCh:   make(chan struct{}),
-		doneCh:   make(chan struct{}),
-	}
+	return New(Options{Handler: handler, MaxQueueEntries: 100, QueueEntryTTL: time.Hour})
 }
 
 func TestProcessLine_CleanupRecordsMessageID(t *testing.T) {
@@ -185,7 +178,10 @@ func TestProcessLine_GivesUp(t *testing.T) {
 				`Dec 27 05:12:03 mail postfix/smtp[95]: 434BE1015DD: to=<late@ok.test>, relay=mx.ok.test[192.0.2.9]:25, delay=1, delays=1/0.01/0/0, dsn=4.7.1, status=deferred (host mx.ok.test[192.0.2.9] said: 450 4.7.1 Greylisted (in reply to RCPT TO command))`,
 				`Dec 27 05:12:03 mail postfix/smtp[95]: 434BE1015DD: to=<b@down.test>, relay=none, delay=0.81, delays=0.81/0/0/0, tls=none?, dsn=4.4.1, status=deferred (connect to down.test[192.0.2.1]:25: Network unreachable)`,
 				`Dec 27 05:12:03 mail postfix/smtp[95]: 434BE1015DD: to=<c@down2.test>, orig_to=<info@example.com>, relay=none, delay=0.82, delays=0.81/0/0/0, tls=none?, dsn=4.4.1, status=deferred (connect to down2.test[192.0.2.2]:25: Network unreachable)`,
+				`Dec 27 05:12:03 mail postfix/smtp[95]: 434BE1015DD: to=<c@down2.test>, relay=none, delay=0.82, delays=0.81/0/0/0, tls=none?, dsn=4.4.1, status=deferred (connect to down2.test[192.0.2.2]:25: Network unreachable)`,
+				`Dec 27 05:12:03 mail postfix/smtp[95]: 434BE1015DD: to=<gone@ok.test>, relay=mx.ok.test[192.0.2.9]:25, delay=1, delays=1/0.01/0/0, dsn=4.2.0, status=deferred (host mx.ok.test[192.0.2.9] said: 450 4.2.0 Try again)`,
 				`Dec 27 05:12:29 mail postfix/smtp[95]: 434BE1015DD: to=<late@ok.test>, relay=mx.ok.test[192.0.2.9]:25, delay=26, delays=26/0/0/0, dsn=2.0.0, status=sent (250 2.0.0 Ok)`,
+				`Dec 27 05:12:29 mail postfix/smtp[95]: 434BE1015DD: to=<gone@ok.test>, relay=mx.ok.test[192.0.2.9]:25, delay=26, delays=26/0/0/0, dsn=5.1.1, status=bounced (host mx.ok.test[192.0.2.9] said: 550 5.1.1 User unknown)`,
 				`Dec 27 05:12:29 mail postfix/error[149]: 434BE1015DD: to=<b@down.test>, relay=none, delay=27, delays=27/0.01/0/0, dsn=4.4.1, status=deferred (delivery temporarily suspended: connect to down.test[192.0.2.1]:25: Network unreachable)`,
 			} {
 				tr.processLine(l)
@@ -198,14 +194,15 @@ func TestProcessLine_GivesUp(t *testing.T) {
 
 			slices.SortFunc(got, func(a, b Event) int { return strings.Compare(a.Recipient, b.Recipient) })
 			want := []Event{
-				{Recipient: "b@down.test", Delay: 27, Response: "delivery temporarily suspended: connect to down.test[192.0.2.1]:25: Network unreachable"},
+				{Recipient: "b@down.test", Relay: "none", Delay: 27, Response: "delivery temporarily suspended: connect to down.test[192.0.2.1]:25: Network unreachable"},
+				{Recipient: "c@down2.test", Relay: "none", Delay: 0.82, Response: "connect to down2.test[192.0.2.2]:25: Network unreachable"},
 				{Recipient: "info@example.com", Delay: 0.82, Response: "connect to down2.test[192.0.2.2]:25: Network unreachable"},
 			}
 			if len(got) != len(want) {
 				t.Fatalf("got %d events, want %d: %+v", len(got), len(want), got)
 			}
 			for i, w := range want {
-				w.Type, w.Status, w.DSN, w.Relay = EventFailed, "expired", "4.4.1", "none"
+				w.Type, w.Status, w.DSN = EventFailed, "expired", "4.4.1"
 				w.QueueID, w.MessageID, w.Timestamp = "434BE1015DD", "abc@mail.example.com", got[i].Timestamp
 				if got[i] != w {
 					t.Errorf("event %d:\n got %+v\nwant %+v", i, got[i], w)
@@ -215,12 +212,44 @@ func TestProcessLine_GivesUp(t *testing.T) {
 	}
 }
 
-func TestProcessLine_RecipientIsTheAddressTheSenderUsed(t *testing.T) {
-	var got Event
-	tr := newTestTailer(func(_ context.Context, ev Event) { got = ev })
-	tr.processLine(`postfix/lmtp[5678]: ABCDEF12: to=<alice@example.com>, orig_to=<info@example.com>, relay=dovecot[172.19.0.4]:24, delay=0.1, dsn=2.0.0, status=sent (250 2.0.0 <alice@example.com> Saved)`)
-	if got.Recipient != "info@example.com" {
-		t.Errorf("recipient = %q, want the alias the message was sent to", got.Recipient)
+// The sender learns what happened to the address they used, not where it leads.
+func TestProcessLine_Alias(t *testing.T) {
+	for _, c := range []struct{ name, line, response string }{
+		{"delivered", `postfix/lmtp[5678]: ABCDEF12: to=<alice@example.com>, orig_to=<info@example.com>, relay=dovecot[172.19.0.4]:24, delay=0.1, dsn=2.0.0, status=sent (250 2.0.0 <alice@example.com> Saved)`,
+			""},
+		{"bounced", `postfix/smtp[5678]: ABCDEF12: to=<bob@else.test>, orig_to=<info@example.com>, relay=mx.else.test[192.0.2.7]:25, delay=0.1, dsn=5.1.1, status=bounced (host mx.else.test[192.0.2.7] said: 550 5.1.1 <bob@else.test>: User unknown)`,
+			"host mx.else.test[192.0.2.7] said: 550 5.1.1 <info@example.com>: User unknown"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var got Event
+			tr := newTestTailer(func(_ context.Context, ev Event) { got = ev })
+			tr.processLine(c.line)
+			if got.Recipient != "info@example.com" || got.Relay != "" || got.Response != c.response {
+				t.Errorf("recipient %q, relay %q, response %q; want the alias, no relay, response %q", got.Recipient, got.Relay, got.Response, c.response)
+			}
+		})
+	}
+}
+
+// An alias that leads to several addresses is one recipient to the sender.
+func TestProcessLine_AliasWithSeveralAddresses(t *testing.T) {
+	var got []string
+	tr := newTestTailer(func(_ context.Context, ev Event) {
+		if !ev.Repeated {
+			got = append(got, string(ev.Type)+" "+ev.Recipient)
+		}
+	})
+	tr.Remember("ABCDEF12", "abc@x")
+	for _, l := range []string{
+		`to=<a@x.test>, orig_to=<team@x.test>, relay=dovecot[172.19.0.4]:24, dsn=2.0.0, status=sent (250 2.0.0 Saved)`,
+		`to=<b@x.test>, orig_to=<team@x.test>, relay=dovecot[172.19.0.4]:24, dsn=2.0.0, status=sent (250 2.0.0 Saved)`,
+		`to=<c@x.test>, relay=dovecot[172.19.0.4]:24, dsn=2.0.0, status=sent (250 2.0.0 Saved)`,
+		`to=<d@y.test>, orig_to=<team@x.test>, relay=mx.y.test[192.0.2.1]:25, dsn=5.1.1, status=bounced (550 5.1.1 User unknown)`,
+	} {
+		tr.processLine("postfix/smtp[1]: ABCDEF12: " + l)
+	}
+	if want := []string{"delivered team@x.test", "delivered c@x.test", "bounced team@x.test"}; !slices.Equal(got, want) {
+		t.Errorf("new results %v, want %v", got, want)
 	}
 }
 
@@ -236,9 +265,9 @@ func TestProcessLine_ForgetsMailThatLeftTheQueue(t *testing.T) {
 	tr := newTestTailer(nil)
 	tr.cap = 2
 	tr.Remember("AAAAAA", "waiting@x")
-	for _, id := range []string{"BBBBBB", "CCCCCC", "DDDDDD"} {
+	for id, by := range map[string]string{"BBBBBB": "qmgr", "CCCCCC": "postsuper", "DDDDDD": "qmgr"} {
 		tr.processLine(`postfix/cleanup[1]: ` + id + `: message-id=<` + id + `@x>`)
-		tr.processLine(`postfix/qmgr[2]: ` + id + `: removed`)
+		tr.processLine(`postfix/` + by + `[2]: ` + id + `: removed`)
 	}
 	if got := tr.lookupQueueID("AAAAAA"); got != "waiting@x" {
 		t.Errorf("message still in the queue was forgotten, got %q", got)

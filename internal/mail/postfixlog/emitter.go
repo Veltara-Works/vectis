@@ -64,35 +64,34 @@ func NewWebhookEmitter(
 			return
 		}
 
-		var eventName string
-		var newStatus string
+		var eventName, newStatus string
 		switch ev.Type {
 		case EventDelivered:
-			eventName = "mail.delivered"
-			newStatus = "delivered"
-			vectismetrics.EmailsDelivered.Inc()
+			eventName, newStatus = "mail.delivered", "delivered"
 		case EventBounced:
-			eventName = "mail.bounced"
-			newStatus = "bounced"
-			vectismetrics.EmailsBounced.Inc()
+			eventName, newStatus = "mail.bounced", "bounced"
 		case EventFailed:
-			eventName = "mail.failed"
-			newStatus = "failed"
+			eventName, newStatus = "mail.failed", "failed"
 		default:
 			// Deferred: update status but do not fire a webhook event yet.
 			// A deferred message will eventually be delivered, bounce or fail.
-			if err := messages.UpdateStatus(dbCtx, msg.ID, "queued"); err != nil {
-				logger.Debug("postfix log emitter: deferred status update failed",
-					"error", err, "message_id", ev.MessageID)
-			}
-			return
+			newStatus = "queued"
 		}
 
 		if err := messages.UpdateStatus(dbCtx, msg.ID, newStatus); err != nil {
 			logger.Error("postfix log emitter: status update failed",
 				"error", err, "message_id", ev.MessageID, "new_status", newStatus)
 		}
+		if eventName == "" || ev.Repeated {
+			return
+		}
 
+		switch ev.Type {
+		case EventDelivered:
+			vectismetrics.EmailsDelivered.Inc()
+		case EventBounced:
+			vectismetrics.EmailsBounced.Inc()
+		}
 		if stats != nil && ev.Type != EventDelivered {
 			_ = stats.Increment(dbCtx, msg.DomainID, newStatus, 0) // "bounced" or "failed"
 		}

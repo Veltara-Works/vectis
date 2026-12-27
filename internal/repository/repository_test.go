@@ -656,6 +656,9 @@ func TestMessage_FindsTheSentCopy(t *testing.T) {
 	add("outbound", "reused-old", "queued", "Q5", 2*day, "b@x.test")
 	add("outbound", "done", "delivered", "Q6", 0, "b@x.test")
 	add("outbound", "too-old", "queued", "Q7", 7*day, "b@x.test")
+	if m, err := repo.GetOutboundByQueueID(ctx, "Q7"+suffix, "too-old-"+suffix); err != nil || m != nil {
+		t.Errorf("GetOutboundByQueueID for a message from 7 days ago = %+v, %v, want nothing", m, err)
+	}
 	add("outbound", "no-queue-id", "queued", "", 0, "b@x.test")
 	add("inbound", "arrived", "queued", "Q8", 0, "b@x.test")
 	open, err := repo.OpenQueueIDs(ctx)

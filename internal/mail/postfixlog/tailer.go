@@ -54,6 +54,9 @@ type Event struct {
 	Response  string    // remote SMTP response tail, inside parentheses
 	Delay     float64   // seconds from enqueue to delivery attempt
 	Timestamp time.Time // wall-clock time of the event (ingest time)
+	// Repeated: the same result was already emitted for this recipient. An alias
+	// can lead to several addresses, but is one recipient to the sender.
+	Repeated bool
 }
 
 // Handler is invoked for every resolved delivery event. Implementations
@@ -71,7 +74,7 @@ type Tailer struct {
 	// What we know about each message in the queue; bounded size (LRU-ish via
 	// age + cap).
 	mu       sync.Mutex
-	queueMap map[string]queueEntry
+	queueMap map[string]*queueEntry
 	// cap limits how many queue_id entries we cache at once.
 	cap int
 	// ttl discards entries older than this regardless of cap.
@@ -84,9 +87,20 @@ type Tailer struct {
 type queueEntry struct {
 	messageID  string
 	insertedAt time.Time
-	// waiting holds the last attempt for each recipient that is still deferred,
-	// by delivery address: the line with which Postfix gives up names nobody.
-	waiting map[string]Event
+	// waiting holds the last attempt for each delivery that is still deferred:
+	// the line with which Postfix gives up names nobody.
+	waiting map[delivery]Event
+	// emitted holds the results passed on so far, see Event.Repeated.
+	emitted map[result]bool
+}
+
+// delivery is an address Postfix delivers to, and the recipient as the sender
+// gave it.
+type delivery struct{ to, recipient string }
+
+type result struct {
+	recipient string
+	event     EventType
 }
 
 // Options configures a Tailer. Handler and Path are required.
@@ -120,7 +134,7 @@ func New(opts Options) *Tailer {
 		path:     opts.Path,
 		handler:  opts.Handler,
 		logger:   logger,
-		queueMap: make(map[string]queueEntry),
+		queueMap: make(map[string]*queueEntry),
 		cap:      cap,
 		ttl:      ttl,
 		stopCh:   make(chan struct{}),
@@ -309,20 +323,22 @@ func (t *Tailer) processLine(line string) {
 	queueID := m[2]
 	rest := m[3]
 
+	switch {
+	case rest == "removed": // by qmgr when done, or by postsuper -d
+		t.forget(queueID)
+		return
+	case component == "qmgr" && strings.HasSuffix(rest, "expired, returned to sender"): // status=expired or force-expired
+		t.giveUp(queueID)
+		return
+	}
+
 	switch component {
 	case "cleanup":
 		// Extract the Message-ID and record queue_id → message_id.
 		if idm := reMessageID.FindStringSubmatch(rest); idm != nil {
 			t.Remember(queueID, idm[1])
 		}
-	case "qmgr":
-		switch {
-		case strings.HasSuffix(rest, "expired, returned to sender"): // status=expired or force-expired
-			t.giveUp(queueID)
-		case rest == "removed":
-			t.forget(queueID)
-		}
-	case "smtp", "lmtp", "pipe", "error":
+	case "smtp", "lmtp", "pipe", "error", "qmgr": // qmgr: when it can't hand mail to a transport
 		// Delivery attempt. Only care when a `status=` field is present.
 		sm := reStatus.FindStringSubmatch(rest)
 		if sm == nil {
@@ -366,11 +382,18 @@ func (t *Tailer) processLine(line string) {
 			return
 		}
 		ev.Recipient = to
-		if om := reOrigTo.FindStringSubmatch(rest); om != nil {
-			ev.Recipient = om[1]
-		}
 		if rm := reRelay.FindStringSubmatch(rest); rm != nil {
 			ev.Relay = rm[1]
+		}
+		if om := reOrigTo.FindStringSubmatch(rest); om != nil {
+			// The address behind an alias isn't the sender's business. They get
+			// the reason for a failure, as in the message Postfix returns.
+			ev.Recipient, ev.Relay = om[1], ""
+			if evType == EventDelivered {
+				ev.Response = ""
+			} else {
+				ev.Response = strings.ReplaceAll(ev.Response, to, om[1])
+			}
 		}
 		if dm := reDSN.FindStringSubmatch(rest); dm != nil {
 			ev.DSN = dm[1]
@@ -386,36 +409,44 @@ func (t *Tailer) processLine(line string) {
 	}
 }
 
+// emit passes ev on, noting whether it repeats a result.
 func (t *Tailer) emit(ev Event) {
-	if t.handler != nil {
-		t.handler(context.Background(), ev)
+	if t.handler == nil {
+		return
 	}
+	t.mu.Lock()
+	if e := t.queueMap[ev.QueueID]; e != nil {
+		r := result{ev.Recipient, ev.Type}
+		ev.Repeated = e.emitted[r]
+		e.emitted[r] = true
+	}
+	t.mu.Unlock()
+	t.handler(context.Background(), ev)
 }
 
-// noteAttempt keeps track of which recipients of a message are still waiting.
+// noteAttempt keeps track of which deliveries of a message are still waiting.
 func (t *Tailer) noteAttempt(to string, ev Event) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	e, ok := t.queueMap[ev.QueueID]
-	if !ok {
+	e := t.queueMap[ev.QueueID]
+	if e == nil {
 		return
 	}
-	if ev.Type != EventDeferred {
-		delete(e.waiting, to)
-		return
+	if d := (delivery{to, ev.Recipient}); ev.Type == EventDeferred {
+		e.waiting[d] = ev
+	} else {
+		delete(e.waiting, d)
 	}
-	if e.waiting == nil {
-		e.waiting = make(map[string]Event)
-		t.queueMap[ev.QueueID] = e
-	}
-	e.waiting[to] = ev
 }
 
 // giveUp reports each recipient that was still waiting when Postfix returned
 // the message to its sender, with the result of the last attempt.
 func (t *Tailer) giveUp(queueID string) {
 	t.mu.Lock()
-	waiting := t.queueMap[queueID].waiting
+	var waiting map[delivery]Event
+	if e := t.queueMap[queueID]; e != nil {
+		waiting = e.waiting
+	}
 	t.mu.Unlock()
 	for _, ev := range waiting {
 		ev.Type = EventFailed
@@ -453,9 +484,11 @@ func (t *Tailer) Remember(queueID, messageID string) {
 		delete(t.queueMap, oldestKey)
 	}
 
-	t.queueMap[queueID] = queueEntry{
+	t.queueMap[queueID] = &queueEntry{
 		messageID:  messageID,
 		insertedAt: time.Now(),
+		waiting:    map[delivery]Event{},
+		emitted:    map[result]bool{},
 	}
 }
 
