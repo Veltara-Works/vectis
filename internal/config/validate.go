@@ -102,6 +102,11 @@ func ValidateConfig(cfg *VectisConfig) *ValidationResult {
 
 	// postfix.strip_submission_extra_headers
 	ValidateStripHeaders("postfix.strip_submission_extra_headers", cfg.Postfix.StripSubmissionExtraHeaders, r)
+	switch cfg.Postfix.SenderCheck {
+	case "", "off", "report", "enforce":
+	default:
+		r.AddError("postfix.sender_check", `must be "report", "enforce" or "off"`)
+	}
 
 	// dovecot.quota_default_mb
 	if cfg.Dovecot.QuotaDefaultMB <= 0 {

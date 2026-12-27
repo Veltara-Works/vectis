@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"os"
+	"strconv"
 	"strings"
 
 	vectismetrics "github.com/Veltara-Works/vectis/internal/metrics"
@@ -72,6 +73,63 @@ func (b policyBackend) AutoSuspend(ctx context.Context, mailboxID, domainID, rea
 	vectismetrics.EmailsSendSuspended.Inc()
 }
 
+// SenderAllowed reports whether login may send as sender: its own address, an
+// active alias that delivers to it, or, for an address nothing else claims, the
+// domain's catch-all when that delivers to it.
+func (b policyBackend) SenderAllowed(ctx context.Context, login, sender string) (bool, error) {
+	login, sender = strings.ToLower(login), strings.ToLower(sender)
+	if login == sender {
+		return true, nil
+	}
+	local, dom := extractLocalPart(sender), extractDomain(sender)
+	if local == "" || dom == "" {
+		return false, nil
+	}
+	domain, err := b.s.domains.GetByName(ctx, dom)
+	if err != nil || domain == nil || !domain.Active {
+		return false, err
+	}
+	alias, err := b.s.aliases.GetBySource(ctx, domain.ID, local)
+	if err != nil {
+		return false, err
+	}
+	if alias != nil && alias.Active {
+		return deliversTo(alias.Destination, login), nil
+	}
+	mailbox, err := b.s.mailboxes.GetByEmail(ctx, domain.ID, local)
+	if err != nil || mailbox != nil {
+		return false, err // someone else's mailbox
+	}
+	catchAll, err := b.s.aliases.GetBySource(ctx, domain.ID, "")
+	if err != nil || catchAll == nil || !catchAll.Active {
+		return false, err
+	}
+	return deliversTo(catchAll.Destination, login), nil
+}
+
+// deliversTo reports whether an alias destination list includes address.
+func deliversTo(destinations, address string) bool {
+	for _, d := range strings.Split(destinations, ",") {
+		if strings.EqualFold(strings.TrimSpace(d), address) {
+			return true
+		}
+	}
+	return false
+}
+
+// SenderMismatch records a login sending as an address it doesn't own as an
+// abuse event. Best-effort.
+func (b policyBackend) SenderMismatch(ctx context.Context, mailboxID, domainID, login, sender string, refused bool) {
+	severity, action := "info", "none"
+	if refused {
+		severity, action = "warn", "reject"
+	}
+	if _, err := b.s.abuseEvents.LogEvent(ctx, &domainID, &mailboxID, "sender_mismatch", severity,
+		map[string]any{"login": login, "sender": sender, "refused": refused, "path": "submission"}, &action); err != nil {
+		b.s.logger.Error("policy: record sender mismatch failed", "mailbox_id", mailboxID, "error", err)
+	}
+}
+
 // StartPolicyServer starts the Postfix submission access-policy server. It
 // listens on an internal TCP port (default :10099) that the submission/smtps
 // services reach via check_policy_service; Postfix shares the vectis-data
@@ -102,6 +160,13 @@ func (s *Server) StartPolicyServer() {
 				vectismetrics.WarmupDeferrals.WithLabelValues("submission").Inc()
 			}
 		},
+		SenderCheck: policy.SenderCheckReport,
+		OnSenderMismatch: func(refused bool) {
+			vectismetrics.SubmissionSenderMismatches.WithLabelValues(strconv.FormatBool(refused)).Inc()
+		},
+	}
+	if s.cfg != nil && s.cfg.Postfix.SenderCheck != "" {
+		cfg.SenderCheck = s.cfg.Postfix.SenderCheck
 	}
 	if s.warmupManager != nil {
 		cfg.Warmup = policyWarmup{s: s}

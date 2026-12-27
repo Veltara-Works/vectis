@@ -223,6 +223,36 @@ rspamd_config:register_symbol{
   end,
 }
 
+-- VECTIS_AUTH_FROM_MISMATCH
+--
+-- Someone signed in sent a message whose visible From is neither the envelope
+-- sender nor their login. The submission policy server checks the envelope
+-- sender against the login's mailbox and aliases, but never sees the headers.
+-- Report-only: the score is 0. Mail from Vectis's own senders carries no login
+-- and is not looked at.
+rspamd_config:register_symbol{
+  name = 'VECTIS_AUTH_FROM_MISMATCH',
+  score = 0.0,
+  description = 'Signed-in sender uses a From address that is not its own',
+  callback = function(task)
+    local user = task:get_user()
+    if not user then return false end
+    user = string.lower(user)
+
+    local from = task:get_from('mime')
+    if not from or #from < 1 or not from[1].addr then return false end
+    local addr = string.lower(from[1].addr)
+
+    -- The aliases module may already have rewritten both From addresses, so the
+    -- login is compared in its canonical form too.
+    local env = smtp_from(task)
+    if addr == env or addr == user or addr == canonical_address(user) then return false end
+
+    rspamd_logger.infox(task, 'vectis: login %s sent with header From %s (envelope %s)', user, addr, env)
+    return true, 1.0, addr
+  end,
+}
+
 -- Allow list — POSTFILTER, deliberately not a prefilter.
 --
 -- SECURITY (fixed 2026-08-31): this previously ran in the prefilter above and

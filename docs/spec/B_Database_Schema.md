@@ -512,8 +512,9 @@ CREATE TABLE abuse_events (
 ### Notes
 
 - `send_suspended`: When true, the API rejects outbound sends from this mailbox. Set by automatic abuse detection or manual admin action.
-- `event_type`: One of `rate_spike`, `pattern_anomaly`, `geo_anomaly`, `manual_suspend`, `auto_suspend`, `unsuspend`.
-- `action`: The response taken: `throttle`, `suspend`, `alert`, or `none`.
+- `event_type`: One of `rate_spike`, `pattern_anomaly`, `geo_anomaly`, `manual_suspend`, `auto_suspend`, `unsuspend`, `sender_mismatch`.
+- `sender_mismatch`: Someone signed in on 587/465 sent as an address that is neither their mailbox nor an alias delivering to it. Recorded once a day per login and sender. `details.refused` says whether the message was refused, which depends on `postfix.sender_check` in config.yaml (`report` by default, `enforce` or `off`).
+- `action`: The response taken: `throttle`, `suspend`, `alert`, `reject`, or `none`.
 
 ---
 

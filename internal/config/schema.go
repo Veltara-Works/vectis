@@ -159,6 +159,11 @@ type PostfixConfig struct {
 	// field) means enabled, matching RspamdConfig.FileSpamToJunk. Set false to
 	// notify for every inbound message including spam.
 	InboundNotifySkipSpam *bool `yaml:"inbound_notify_skip_spam"`
+	// SenderCheck is what happens when someone signed in on 587/465 sends as an
+	// address that isn't theirs (their mailbox, or an alias delivering to it):
+	// "report" records it and sends the message, "enforce" refuses it, "off"
+	// does neither. Empty means "report".
+	SenderCheck string `yaml:"sender_check"`
 }
 
 // InboundNotifySkipSpamEnabled reports whether the inbound notification should

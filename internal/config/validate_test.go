@@ -90,6 +90,18 @@ func TestValidateConfig_ResourceProfileInvalid(t *testing.T) {
 	assertHasError(t, r, "resources.profile")
 }
 
+func TestValidateConfig_SenderCheck(t *testing.T) {
+	cfg := validConfig()
+	for _, v := range []string{"", "off", "report", "enforce"} {
+		cfg.Postfix.SenderCheck = v
+		if r := ValidateConfig(cfg); !r.IsValid() {
+			t.Errorf("sender_check %q: unexpected errors %v", v, r.Errors)
+		}
+	}
+	cfg.Postfix.SenderCheck = "enforced"
+	assertHasError(t, ValidateConfig(cfg), "postfix.sender_check")
+}
+
 func TestValidateConfig_ClamAVProfileInvalid(t *testing.T) {
 	cfg := validConfig()
 	cfg.ClamAV.Profile = "turbo"
