@@ -110,17 +110,7 @@ export default function MailboxesPage() {
   const handleDelete = async (id: string, localPart: string) => {
     if (!confirm(`Delete mailbox ${localPart}@${domainName}? This cannot be undone.`)) return
     try {
-      // The API requires X-Confirm-Delete header — we'll use fetch directly
-      const res = await fetch(`/api/v1/mailboxes/${id}`, {
-        method: 'DELETE',
-        headers: { 'X-Confirm-Delete': 'true' },
-        credentials: 'include',
-      })
-      const text = await res.text()
-      if (text) {
-        const json = JSON.parse(text)
-        if (json.error) throw new Error(json.error.message)
-      }
+      await api.deleteMailbox(id)
       setSuccess(`Mailbox ${localPart}@${domainName} deleted`)
       setImpersonation(null)
       setResetTarget(null)

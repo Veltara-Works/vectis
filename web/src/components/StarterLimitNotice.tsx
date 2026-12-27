@@ -24,22 +24,26 @@ export default function StarterLimitNotice({ canUpgrade }: { canUpgrade: boolean
 
   if (!limits?.over_limit) return null
 
-  const { domains, max_domains: maxDomains, domains_over_mailbox_limit: crowded, max_mailboxes_per_domain: maxMailboxes } = limits
-  const have = crowded === 1 ? 'has' : 'have'
-  let facts: string
+  const { domains, domains_over_mailbox_limit: crowded, starter_max_domains: maxDomains, starter_max_mailboxes_per_domain: maxMailboxes } = limits
+  const one = crowded === 1
+  let facts: string, blocked: string
   if (domains <= maxDomains) {
-    facts = `${crowded} ${crowded === 1 ? 'domain' : 'domains'} ${have} more than the ${maxMailboxes} mailboxes Starter includes.`
+    facts = `${crowded} ${one ? 'domain has' : 'domains have'} more than the ${maxMailboxes} mailboxes Starter includes.`
+    blocked = `mailboxes to ${one ? 'it' : 'them'}`
   } else if (crowded === 0) {
     facts = `It has ${domains} domains and Starter includes ${maxDomains}.`
+    blocked = 'domains'
   } else {
-    facts = `It has ${domains} domains (Starter includes ${maxDomains}), and ${crowded} of them ${have} more than ${maxMailboxes} mailboxes.`
+    facts = `It has ${domains} domains (Starter includes ${maxDomains}), and ${crowded} of them ${one ? 'has' : 'have'} more than ${maxMailboxes} mailboxes.`
+    blocked = `domains, or mailboxes to ${one ? 'that one' : 'those'},`
   }
 
   return (
     <div className="alert alert-limit" role="status">
       <strong>This server is above the Starter limits.</strong> {facts}{' '}
-      Your email keeps working, but you can't add more until you remove some or{' '}
-      {canUpgrade ? <Link to="/admin/license">upgrade to Pro</Link> : 'a super admin upgrades to Pro'}.
+      Your email keeps working, but you can't add more {blocked} on Starter.{' '}
+      {canUpgrade ? <Link to="/admin/license">Upgrade to Pro</Link> : 'A super admin can upgrade to Pro'} for
+      unlimited domains and mailboxes.
     </div>
   )
 }

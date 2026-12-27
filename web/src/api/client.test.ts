@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { api } from './client'
+import { api, DATA_CHANGED } from './client'
 
 const mockResponse = (data: unknown, ok = true) =>
   Promise.resolve({
@@ -46,6 +46,26 @@ describe('api client', () => {
         body: JSON.stringify({ totp_session: 'sess123', totp_code: '654321' }),
       })
     )
+  })
+
+  it('announces a successful change, but not a read or a refused change', async () => {
+    const heard = vi.fn()
+    window.addEventListener(DATA_CHANGED, heard)
+    const spy = vi.spyOn(globalThis, 'fetch')
+
+    spy.mockReturnValue(mockResponse([]))
+    await api.listDomains()
+    spy.mockReturnValue(mockResponse(null, false))
+    await expect(api.deleteMailbox('m1')).rejects.toThrow()
+    expect(heard).not.toHaveBeenCalled()
+
+    spy.mockReturnValue(mockResponse({ message: 'Mailbox deleted' }))
+    await api.deleteMailbox('m1')
+    expect(heard).toHaveBeenCalledTimes(1)
+    expect(spy).toHaveBeenLastCalledWith('/api/v1/mailboxes/m1', expect.objectContaining({
+      method: 'DELETE', headers: expect.objectContaining({ 'X-Confirm-Delete': 'true' }),
+    }))
+    window.removeEventListener(DATA_CHANGED, heard)
   })
 
   it('throws on API error response', async () => {

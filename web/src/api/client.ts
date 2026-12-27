@@ -53,13 +53,12 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
   return json.data as T
 }
 
-// Is a Starter server above the plan's limits? The numbers are only there on Starter.
-export type StarterLimits = { over_limit: false } | {
-  over_limit: true
+export interface StarterLimits {
+  over_limit: boolean // on Starter and above its limits
   domains: number
-  max_domains: number
   domains_over_mailbox_limit: number
-  max_mailboxes_per_domain: number
+  starter_max_domains: number
+  starter_max_mailboxes_per_domain: number
 }
 
 // Last `vectis verify` result. status "never" = the timer hasn't recorded one;
@@ -308,7 +307,7 @@ export const api = {
   updateMailbox: (id: string, updates: { password?: string; display_name?: string; quota_mb?: number; active?: boolean }) =>
     request<{ id: string }>('PATCH', `/mailboxes/${id}`, updates),
   deleteMailbox: (id: string) =>
-    request<void>('DELETE', `/mailboxes/${id}`, undefined),
+    request<void>('DELETE', `/mailboxes/${id}`, undefined, { 'X-Confirm-Delete': 'true' }),
   // Sending suspension (abuse subsystem). Suspends/resumes outbound sending for
   // a mailbox; inbound delivery is unaffected. Enforced on the HTTP send API and
   // the Postfix submission path.

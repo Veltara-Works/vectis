@@ -50,7 +50,8 @@ func TestStarterLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if full["over_limit"] != true || full["domains"] != float64(domains) || full["max_domains"] != 3.0 || full["max_mailboxes_per_domain"] != 25.0 {
+	if full["over_limit"] != true || full["domains"] != float64(domains) ||
+		full["starter_max_domains"] != 3.0 || full["starter_max_mailboxes_per_domain"] != 25.0 {
 		t.Errorf("Starter with %d domains: got %v", domains, full)
 	}
 	addMailbox(25)
@@ -74,17 +75,28 @@ func TestStarterLimits(t *testing.T) {
 		t.Errorf("domain admin: got %d, want 403", resp.StatusCode)
 	}
 
-	// Pro has no limits, also while the license service can't be reached.
 	validonx := activateLicenseWithFeatures(t, env, "basic_mail", "analytics")
 	t.Cleanup(func() { deactivateLicense(t, env) })
-	if got := limits(); got["over_limit"] != false {
-		t.Errorf("Pro: got %v", got)
-	}
-	validonx.Close()
-	if _, err := env.pool.Exec(ctx, `DELETE FROM validonx_cache`); err != nil {
-		t.Fatal(err)
-	}
-	if got := limits(); got["over_limit"] != false {
-		t.Errorf("license configured, nothing cached and the service down: got %v", got)
+	endedYesterday := `UPDATE validonx_cache SET expires_at = NOW() - INTERVAL '1 day', license_data = jsonb_set(license_data, '{valid}', 'false')`
+	for _, tc := range []struct {
+		name, savedAnswer string
+		serviceDown, over bool
+	}{
+		{name: "Pro"},
+		{name: "Pro ended yesterday, paid again since", savedAnswer: endedYesterday},
+		{name: "Pro ended yesterday, license service down", savedAnswer: endedYesterday, serviceDown: true, over: true},
+		{name: "license never checked, license service down", savedAnswer: `DELETE FROM validonx_cache`, serviceDown: true},
+	} {
+		if tc.savedAnswer != "" {
+			if _, err := env.pool.Exec(ctx, tc.savedAnswer); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if tc.serviceDown {
+			validonx.Close()
+		}
+		if got := limits(); got["over_limit"] != tc.over {
+			t.Errorf("%s: got %v, want over_limit %v", tc.name, got, tc.over)
+		}
 	}
 }
