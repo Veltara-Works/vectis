@@ -502,6 +502,7 @@ func TestMailboxCRUD(t *testing.T) {
 		`{"archive": true}`:   "ARCHIVE_NOT_SUPPORTED",
 		`{"archive": "true"}`: "ARCHIVE_NOT_SUPPORTED",
 		`{"archive": {}}`:     "ARCHIVE_NOT_SUPPORTED",
+		`{"Archive": true}`:   "ARCHIVE_NOT_SUPPORTED",
 		`archive=true`:        "INVALID_JSON",
 	} {
 		resp = env.doRequestWithHeader(t, "DELETE", "/api/v1/mailboxes/"+mboxID, body, "X-Confirm-Delete", "true")

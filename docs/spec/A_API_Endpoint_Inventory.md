@@ -172,7 +172,7 @@ Spam-list field-level extensions to `PATCH /domains/{domainID}` (`spam_threshold
 
 - Requires `X-Confirm-Delete: true` header
 - Removes from Postgres, then removes the mailbox's directory, so the mail can't be recovered
-- There is no archive option. A body with `archive` set to anything but `false` is refused (400 `ARCHIVE_NOT_SUPPORTED`) and nothing is deleted
+- There is no archive option. A body with `archive` set to anything but `false` or `null` is refused (400 `ARCHIVE_NOT_SUPPORTED`), as is one that can't be read (400 `INVALID_JSON`). Nothing is deleted in either case
 
 ### Free-tier caps (Pro lifts)
 
