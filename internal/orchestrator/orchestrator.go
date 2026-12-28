@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/valkey-io/valkey-go"
 
@@ -960,6 +963,49 @@ func (o *Orchestrator) Rollback(ctx context.Context) (string, error) {
 
 // RollbackWithJobID is like Rollback but uses a pre-generated job ID.
 func (o *Orchestrator) RollbackWithJobID(ctx context.Context, jobID string) (string, error) {
+	return o.rollback(ctx, jobID, func() {})
+}
+
+// ErrNothingToRollBack means that no update with a snapshot is on record.
+var ErrNothingToRollBack = errors.New("there is no update to roll back")
+
+// StartRollback starts a rollback in the background. It returns nil as soon as the
+// state is rolling_back, or else the reason why the rollback didn't start.
+func (o *Orchestrator) StartRollback(jobID string) error {
+	started := make(chan error, 1)
+	go func() {
+		_, err := o.rollback(context.Background(), jobID, func() { started <- nil })
+		if err != nil && !errors.Is(err, ErrNothingToRollBack) {
+			o.logger.Error("rollback failed", "job_id", jobID, "error", err)
+		}
+		select {
+		case started <- err: // it didn't start
+		default:
+		}
+	}()
+	return <-started
+}
+
+// rollbackTarget returns the update that a rollback undoes.
+func (o *Orchestrator) rollbackTarget(ctx context.Context) (*OperationRecord, error) {
+	update, err := o.sm.LastUpdate(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNothingToRollBack
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find the last update: %w", err)
+	}
+	if update.SnapshotPath == nil || *update.SnapshotPath == "" {
+		return nil, fmt.Errorf("%w: the last one stopped before it changed anything", ErrNothingToRollBack)
+	}
+	if _, err := os.Stat(*update.SnapshotPath); err != nil {
+		return nil, fmt.Errorf("%w: the snapshot of the last one is gone (%s)", ErrNothingToRollBack, *update.SnapshotPath)
+	}
+	return update, nil
+}
+
+// rollback runs a manual rollback and calls started once the state is rolling_back.
+func (o *Orchestrator) rollback(ctx context.Context, jobID string, started func()) (string, error) {
 	release, err := o.acquireAdvisoryLock(ctx)
 	if err != nil {
 		return "", fmt.Errorf("orchestrator busy: %w", err)
@@ -970,20 +1016,14 @@ func (o *Orchestrator) RollbackWithJobID(ctx context.Context, jobID string) (str
 		return "", &ErrInvalidTransition{From: o.sm.State(), Op: "rollback"}
 	}
 
-	// Find the most recent snapshot. Config-apply recreates (#262) are not
-	// version operations and carry no snapshot, so they are skipped.
-	lastOp, err := o.sm.LastVersionOperation(ctx)
+	update, err := o.rollbackTarget(ctx)
 	if err != nil {
-		return "", fmt.Errorf("find last operation for rollback: %w", err)
+		return "", err
 	}
-
-	if lastOp.SnapshotPath == nil || *lastOp.SnapshotPath == "" {
-		return "", fmt.Errorf("no snapshot available for rollback")
-	}
-	snapshotPath := *lastOp.SnapshotPath
+	snapshotPath := *update.SnapshotPath
 
 	// Record the rollback operation.
-	opID, err := o.sm.RecordOperation(ctx, "rollback", "running", lastOp.ConfigHash, nil, lastOp.ContainerVersions)
+	opID, err := o.sm.RecordOperation(ctx, "rollback", "running", update.ConfigHash, nil, update.ContainerVersions)
 	if err != nil {
 		return "", fmt.Errorf("record rollback operation: %w", err)
 	}
@@ -1001,6 +1041,7 @@ func (o *Orchestrator) RollbackWithJobID(ctx context.Context, jobID string) (str
 		SnapshotPath: snapshotPath,
 	}
 	o.mu.Unlock()
+	started()
 
 	rollbackCtx, cancel := context.WithTimeout(ctx, o.cfg.RollbackTimeout)
 	defer cancel()

@@ -2,10 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/Veltara-Works/vectis/internal/orchestrator"
 )
 
 // --- POST /api/v1/orchestrator/plan ---
@@ -67,6 +71,12 @@ func (s *Server) handleOrchestratorRollback(w http.ResponseWriter, r *http.Reque
 	defer cancel()
 
 	result, err := s.orchClient.Rollback(ctx)
+	var refused *orchestrator.APIError
+	if errors.As(err, &refused) && refused.Status == http.StatusConflict {
+		respondError(w, r, http.StatusConflict, "ROLLBACK_NOT_POSSIBLE",
+			strings.ToUpper(refused.Message[:1])+refused.Message[1:])
+		return
+	}
 	if err != nil {
 		s.logger.Error("orchestrator rollback failed", "error", err)
 		respondError(w, r, http.StatusBadGateway, "ORCHESTRATOR_ERROR", "Failed to rollback update")

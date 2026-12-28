@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import UpdatesPage from './Updates'
@@ -9,12 +9,13 @@ vi.mock('../api/client', async () => ({
   api: {
     orchestratorStatus: vi.fn(),
     orchestratorHistory: vi.fn(),
+    orchestratorRollback: vi.fn(),
     updateStatus: vi.fn(),
     updateCheckSettings: vi.fn(),
   },
 }))
 
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 const mockApi = vi.mocked(api)
 
 const status = (over: Partial<NonNullable<UpdateStatus['settings']>> = {}): UpdateStatus => {
@@ -73,5 +74,54 @@ describe('Updates page release-check switches', () => {
 
     await screen.findByText('Release Check')
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+  })
+})
+
+describe('Updates page rollback', () => {
+  const clickRollback = async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    render(<UpdatesPage />)
+    await user.click(await screen.findByRole('button', { name: 'Rollback' }))
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    mockApi.updateStatus.mockResolvedValue(status())
+    mockApi.orchestratorRollback.mockResolvedValue({ status: 'running', job_id: 'j1' })
+  })
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+
+  it('reports success only when the rollback is over, although the API is away meanwhile', async () => {
+    await clickRollback()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Rolling back...' })).toBeDisabled())
+    expect(screen.queryByText(/Rollback completed/)).not.toBeInTheDocument()
+
+    mockApi.orchestratorStatus.mockResolvedValue({ state: 'rolling_back' })
+    await vi.advanceTimersByTimeAsync(2100)
+    mockApi.orchestratorStatus.mockRejectedValue(new Error('Bad Gateway'))
+    await vi.advanceTimersByTimeAsync(4100)
+    expect(screen.queryByText(/Rollback completed/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Plan Update' })).toBeDisabled()
+
+    mockApi.orchestratorStatus.mockResolvedValue({ state: 'idle' })
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(await screen.findByText('Rollback completed. The server runs the previous version again.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rollback' })).toBeEnabled()
+  })
+
+  it('shows why a rollback failed', async () => {
+    await clickRollback()
+    mockApi.orchestratorStatus.mockResolvedValue({ state: 'failed', error: 'rollback health check: api is not healthy' })
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(await screen.findByText('Rollback failed: rollback health check: api is not healthy')).toBeInTheDocument()
+    expect(screen.queryByText(/Rollback completed/)).not.toBeInTheDocument()
+  })
+
+  it('shows why a rollback could not start', async () => {
+    mockApi.orchestratorRollback.mockRejectedValue(new ApiError('ROLLBACK_NOT_POSSIBLE', 'There is no update to roll back', 409))
+    await clickRollback()
+    expect(await screen.findByText('There is no update to roll back')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rollback' })).toBeEnabled()
   })
 })

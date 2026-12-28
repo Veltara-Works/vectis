@@ -100,6 +100,10 @@ type StatusResult struct {
 	Steps       []ApplyStep `json:"steps,omitempty"`
 	Error       string      `json:"error,omitempty"`
 	LastApply   *time.Time  `json:"last_apply,omitempty"`
+	// JobID and EndedAt are those of the last operation, like CurrentStep and
+	// Error. EndedAt is nil while it runs.
+	JobID   string     `json:"job_id,omitempty"`
+	EndedAt *time.Time `json:"ended_at,omitempty"`
 	// SelfUpgradeUntil is set during the rc36+ orchestrator self-replace
 	// window (the ~30s between Apply recording "completed" and the helper
 	// container actually firing `docker compose up -d orchestrator`). The UI
@@ -176,8 +180,9 @@ func (c *Client) Apply(ctx context.Context, force bool) (*ApplyResult, error) {
 	return &ApplyResult{Status: "running", JobID: env.Data.JobID}, nil
 }
 
-// Rollback requests the orchestrator to roll back to the last snapshot.
-// Rollback is asynchronous; the returned RollbackResult carries the job_id.
+// Rollback requests the orchestrator to roll back the last update. The rollback
+// goes on after the answer; Status shows how the job with this ID went. If there is
+// nothing to roll back, the error is an APIError with status 409.
 func (c *Client) Rollback(ctx context.Context) (*RollbackResult, error) {
 	var env jobEnvelope
 	if err := c.doJSON(ctx, http.MethodPost, "/internal/rollback", &env); err != nil {
@@ -234,6 +239,8 @@ func (c *Client) Status(ctx context.Context) (*StatusResult, error) {
 	if env.Data.LastOperation != nil {
 		result.CurrentStep = env.Data.LastOperation.Type
 		result.Error = env.Data.LastOperation.Error
+		result.JobID = env.Data.LastOperation.JobID
+		result.EndedAt = env.Data.LastOperation.EndedAt
 	}
 	return &result, nil
 }
@@ -289,6 +296,16 @@ func orchestratorErrorMessage(body []byte) string {
 	return ""
 }
 
+// APIError is an error answer of the orchestrator.
+type APIError struct {
+	Status  int
+	Message string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("orchestrator error (%d): %s", e.Status, e.Message)
+}
+
 // setAuth applies the appropriate authentication to the request.
 // With mTLS, the client cert is presented at the TLS layer — no header needed.
 // Without mTLS, the bearer token is set in the Authorization header.
@@ -328,10 +345,11 @@ func (c *Client) doJSONWithBody(ctx context.Context, method, path string, reqBod
 	}
 
 	if resp.StatusCode >= 400 {
-		if msg := orchestratorErrorMessage(body); msg != "" {
-			return fmt.Errorf("orchestrator error (%d): %s", resp.StatusCode, msg)
+		msg := orchestratorErrorMessage(body)
+		if msg == "" {
+			msg = string(body)
 		}
-		return fmt.Errorf("orchestrator error (%d): %s", resp.StatusCode, string(body))
+		return &APIError{Status: resp.StatusCode, Message: msg}
 	}
 
 	if dest != nil && len(body) > 0 {

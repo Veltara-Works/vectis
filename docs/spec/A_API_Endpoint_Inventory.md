@@ -364,7 +364,7 @@ Behaviour at the gate:
 |--------|----------|---------|------|
 | POST | /api/v1/orchestrator/plan | Generate update plan (read-only) | super |
 | POST | /api/v1/orchestrator/apply | Execute the stored plan | super |
-| POST | /api/v1/orchestrator/rollback | Roll back last update | super |
+| POST | /api/v1/orchestrator/rollback | Start rolling back the last update; the status endpoint shows the result. 409 `ROLLBACK_NOT_POSSIBLE` if there is none, or while another operation runs | super |
 | GET | /api/v1/orchestrator/status | Current orchestrator state machine state | super |
 | GET | /api/v1/orchestrator/history | Past Apply / Rollback operations | super |
 

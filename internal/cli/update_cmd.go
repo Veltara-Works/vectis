@@ -46,7 +46,7 @@ var updateApplyCmd = &cobra.Command{
 var updateRollbackCmd = &cobra.Command{
 	Use:   "rollback",
 	Short: "Roll back the last update",
-	Long:  "Roll back to the state before the last successful update. Restores the database snapshot and reverts container images.",
+	Long:  "Roll back the last update and wait for the result. Restores the database snapshot and reverts container images.",
 	RunE:  runUpdateRollback,
 }
 
@@ -366,11 +366,13 @@ func runUpdateRollback(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	if !jsonOutput {
-		fmt.Fprintln(cmd.OutOrStdout(), "Rolling back to last snapshot...")
-	}
-
 	result, err := client.Rollback(ctx)
+	if err == nil {
+		if !jsonOutput {
+			fmt.Fprintln(cmd.OutOrStdout(), "Rolling back the last update. This takes a minute or two...")
+		}
+		result, err = waitForRollback(ctx, client.Status, result.JobID, time.Second, rollbackStartTime)
+	}
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
 		os.Exit(1)
@@ -398,6 +400,33 @@ func runUpdateRollback(cmd *cobra.Command, args []string) error {
 	}
 
 	return nil
+}
+
+// rollbackStartTime is for an orchestrator before v0.1.72, which answers before it
+// knows whether the rollback can start.
+const rollbackStartTime = 15 * time.Second
+
+// waitForRollback returns how the rollback with this job ID went. A call that
+// fails is repeated: the other services restart during a rollback.
+func waitForRollback(ctx context.Context, status func(context.Context) (*orchestrator.StatusResult, error), jobID string, every, startWithin time.Duration) (*orchestrator.RollbackResult, error) {
+	asked := time.Now()
+	for {
+		st, err := status(ctx)
+		switch {
+		case err != nil:
+		case st.JobID != jobID && time.Since(asked) > startWithin:
+			return nil, errors.New("the rollback did not start, see: sudo docker logs vectis-orchestrator")
+		case st.JobID == jobID && st.EndedAt != nil && st.Error == "":
+			return &orchestrator.RollbackResult{Status: "success", JobID: jobID}, nil
+		case st.JobID == jobID && st.EndedAt != nil:
+			return &orchestrator.RollbackResult{Status: "failed", JobID: jobID, Error: st.Error}, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errors.New("no result yet. The rollback may still be running, see: sudo docker logs vectis-orchestrator")
+		case <-time.After(every):
+		}
+	}
 }
 
 // --- vectis update self ---

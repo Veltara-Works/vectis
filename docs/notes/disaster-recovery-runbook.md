@@ -296,9 +296,9 @@ vectis backup restore "$LATEST" --confirm  # On a TEST server only!
 
 **Procedure:**
 
-1. **Check orchestrator status:**
+1. **Check what the orchestrator did:** see the Updates page of the admin UI, or
    ```bash
-   vectis update status
+   docker logs vectis-orchestrator
    ```
    If the orchestrator detected the failure, it may have already auto-rolled back.
 
@@ -311,7 +311,6 @@ vectis backup restore "$LATEST" --confirm  # On a TEST server only!
 3. **Verify:**
    ```bash
    vectis health
-   vectis update status  # should show "idle"
    ```
 
 **Expected duration:** 5-10 minutes.

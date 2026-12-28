@@ -285,7 +285,8 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleRollback starts an async Rollback() operation and returns the job ID immediately.
+// handleRollback starts a rollback and returns its job ID once it is running. If
+// it can't start, the answer says why.
 func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	state := s.orch.State()
 	if !state.CanRollback() {
@@ -295,15 +296,19 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	jobID := uuid.Must(uuid.NewV7()).String()
-
-	// Start rollback in a goroutine — return the actual job ID immediately.
-	go func() {
-		ctx := context.Background()
-		returnedID, err := s.orch.RollbackWithJobID(ctx, jobID)
-		if err != nil {
-			s.logger.Error("rollback failed", "job_id", returnedID, "error", err)
-		}
-	}()
+	err := s.orch.StartRollback(jobID)
+	var conflict *ErrInvalidTransition
+	switch {
+	case errors.Is(err, ErrNothingToRollBack):
+		s.respondError(w, http.StatusConflict, "NO_SNAPSHOT", err.Error())
+		return
+	case errors.As(err, &conflict):
+		s.respondError(w, http.StatusConflict, "STATE_CONFLICT", conflict.Error())
+		return
+	case err != nil:
+		s.respondError(w, http.StatusInternalServerError, "ROLLBACK_FAILED", err.Error())
+		return
+	}
 
 	s.respondJSON(w, http.StatusAccepted, map[string]any{
 		"state": StateRollingBack,

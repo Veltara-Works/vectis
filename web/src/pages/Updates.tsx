@@ -3,7 +3,7 @@ import { api, type UpdateStatus } from '../api/client.ts'
 import { extractError } from '../lib/errors.ts'
 
 interface OrchestratorStatus {
-  state: string; current_step?: string; last_operation?: string;
+  state: string; current_step?: string; last_operation?: string; error?: string;
   // Set during the rc36+ orchestrator self-replace window (~30s between Apply
   // recording "completed" and the helper container firing). Presence signals
   // "don't worry, the orchestrator is about to restart on the new version".
@@ -61,7 +61,8 @@ export default function UpdatesPage() {
   const [success, setSuccess] = useState('')
   const [planning, setPlanning] = useState(false)
   const [applying, setApplying] = useState(false)
-  const [rollingBack, setRollingBack] = useState(false)
+  // 'starting' until the API answers, 'running' until the status shows the end.
+  const [rollback, setRollback] = useState<'idle' | 'starting' | 'running'>('idle')
   const [applyTracking, setApplyTracking] = useState<ApplyTracking>('idle')
   const [releaseCheck, setReleaseCheck] = useState<UpdateStatus | null>(null)
 
@@ -121,6 +122,18 @@ export default function UpdatesPage() {
     }
   }, [applyTracking, status, selfUpgradeActive, history])
 
+  // The API restarts during a rollback, so some of the status calls fail. The last
+  // state stays until one succeeds.
+  useEffect(() => {
+    if (rollback !== 'running' || !status || NON_TERMINAL_STATES.has(status.state)) return
+    setRollback('idle')
+    if (status.state === 'failed' || status.error) {
+      setError(`Rollback failed: ${status.error || 'see the log of the orchestrator'}`)
+    } else {
+      setSuccess('Rollback completed. The server runs the previous version again.')
+    }
+  }, [rollback, status])
+
   const handlePlan = async () => {
     setPlanning(true)
     setError(''); setSuccess(''); setPlan(null); setApplyResult(null)
@@ -168,17 +181,16 @@ export default function UpdatesPage() {
 
   const handleRollback = async () => {
     if (!confirm('Rollback the last operation? This will revert services to their previous state.')) return
-    setRollingBack(true)
+    setRollback('starting')
     setError(''); setSuccess('')
     try {
-      const result = await api.orchestratorRollback()
-      setSuccess(result.message || 'Rollback completed successfully')
-      loadStatus()
-      loadHistory()
+      await api.orchestratorRollback()
+      // It is running now; setting the state here starts the polling.
+      setStatus({ state: 'rolling_back' })
+      setRollback('running')
     } catch (err: unknown) {
-      setError(extractError(err, 'Failed to rollback'))
-    } finally {
-      setRollingBack(false)
+      setError(extractError(err, 'Failed to start the rollback'))
+      setRollback('idle')
     }
   }
 
@@ -227,14 +239,14 @@ export default function UpdatesPage() {
           <p className="text-muted">Unable to reach orchestrator</p>
         )}
         <div style={{ display: 'flex', gap: '0.5rem', marginTop: '1rem' }}>
-          <button className="btn" onClick={handlePlan} disabled={planning || applying}>
+          <button className="btn" onClick={handlePlan} disabled={planning || applying || rollback !== 'idle'}>
             {planning ? 'Planning...' : 'Plan Update'}
           </button>
-          <button className="btn" onClick={handleApply} disabled={applying || planning}>
+          <button className="btn" onClick={handleApply} disabled={applying || planning || rollback !== 'idle'}>
             {applying ? 'Applying...' : 'Apply Update'}
           </button>
-          <button className="btn btn-danger" onClick={handleRollback} disabled={rollingBack || applying}>
-            {rollingBack ? 'Rolling back...' : 'Rollback'}
+          <button className="btn btn-danger" onClick={handleRollback} disabled={rollback !== 'idle' || applying}>
+            {rollback !== 'idle' ? 'Rolling back...' : 'Rollback'}
           </button>
         </div>
       </div>

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Veltara-Works/vectis/internal/orchestrator"
 )
 
 // TestVerifyManifestBinaryDigest is the REL-1 regression net: the self-update
@@ -115,5 +119,49 @@ func TestInstallBinary_DirectRename(t *testing.T) {
 	// A rename consumes the source; it must no longer exist.
 	if _, err := os.Stat(src); !os.IsNotExist(err) {
 		t.Errorf("src still exists after rename (err=%v)", err)
+	}
+}
+
+func TestWaitForRollback(t *testing.T) {
+	end := time.Now()
+	type answer struct {
+		st  *orchestrator.StatusResult
+		err error
+	}
+	other := answer{st: &orchestrator.StatusResult{State: "idle", JobID: "update", EndedAt: &end}}
+	running := answer{st: &orchestrator.StatusResult{State: "rolling_back", JobID: "j1"}}
+	away := answer{err: errors.New("connection refused")}
+	for name, tc := range map[string]struct {
+		answers    []answer // the last one repeats
+		status     string
+		result, no string // part of the result's error, part of the function's error
+	}{
+		"success":                      {answers: []answer{running, away, running, {st: &orchestrator.StatusResult{State: "idle", JobID: "j1", EndedAt: &end}}}, status: "success"},
+		"failure":                      {answers: []answer{running, {st: &orchestrator.StatusResult{State: "failed", JobID: "j1", EndedAt: &end, Error: "disk full"}}}, status: "failed", result: "disk full"},
+		"starts a little later":        {answers: []answer{other, other, running, {st: &orchestrator.StatusResult{State: "idle", JobID: "j1", EndedAt: &end}}}, status: "success"},
+		"never starts":                 {answers: []answer{other}, no: "did not start"},
+		"no end in sight":              {answers: []answer{running}, no: "may still be running"},
+		"the orchestrator stays away":  {answers: []answer{away}, no: "may still be running"},
+		"a short status without a job": {answers: []answer{{st: &orchestrator.StatusResult{State: "idle"}}}, no: "did not start"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			n := 0
+			res, err := waitForRollback(ctx, func(context.Context) (*orchestrator.StatusResult, error) {
+				a := tc.answers[min(n, len(tc.answers)-1)]
+				n++
+				return a.st, a.err
+			}, "j1", time.Millisecond, 100*time.Millisecond)
+			if tc.no != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.no) {
+					t.Fatalf("got %+v, %v; want an error with %q", res, err, tc.no)
+				}
+				return
+			}
+			if err != nil || res.Status != tc.status || res.Error != tc.result || res.JobID != "j1" {
+				t.Errorf("got %+v, %v", res, err)
+			}
+		})
 	}
 }

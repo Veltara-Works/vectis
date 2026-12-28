@@ -222,6 +222,8 @@ Stop order: right to left (dependents first).
 
 Rollback is triggered either automatically (health check failure) or manually (`POST /rollback`).
 
+A manual rollback undoes the last update: the latest `apply` in `orchestrator_history` that had something to change. Plans, recreates (D.9a) and interrupted rollbacks after it don't count. If there is none, or its snapshot is gone, the request is refused with 409 `NO_SNAPSHOT` and nothing changes.
+
 ```
 1. STOP CURRENT CONTAINERS
    1.1  Stop all Vectis containers (reverse dependency order)
@@ -323,7 +325,7 @@ This prevents applying an update plan that was computed against a different syst
 
 A change to the orchestrator's own compose block is not recreated here; it takes effect on the next `vectis update apply` (self-replace helper, D.8).
 
-Recreate rows in `orchestrator_history` carry no snapshot; rollback (D.7) looks up the latest non-`recreate` operation, so a recreate after an update doesn't hide that update's snapshot.
+Recreate rows in `orchestrator_history` carry no snapshot; a rollback (D.7) looks for the last update, so a recreate after it doesn't hide that update's snapshot.
 
 ## D.10 Orchestrator Internal API
 
@@ -333,11 +335,11 @@ The orchestrator exposes these internal HTTP endpoints (Docker internal network 
 |--------|----------|-------------|----------|
 | POST | /internal/plan | `{}` | `{ plan: {...}, state: "idle" }` |
 | POST | /internal/apply | `{}` | `{ job_id: "uuid", state: "validating" }` |
-| POST | /internal/rollback | `{}` | `{ job_id: "uuid", state: "rolling_back" }` |
+| POST | /internal/rollback | `{}` | `{ job_id: "uuid", state: "rolling_back" }` once the rollback runs; its result shows in the status. 409 `NO_SNAPSHOT` (no update to roll back) or `STATE_CONFLICT` |
 | POST | /internal/recreate/begin | `{}` | `{ state: "recreating", data: { reservation: "uuid" } }`; 409 `STATE_CONFLICT` (busy or self-update window) |
 | POST | /internal/recreate/cancel | `{ reservation }` | `{ state: "idle" }` |
 | POST | /internal/recreate | `{ reservation, services: ["api", ...], removed: ["clamav", ...] }` | `{ state: "idle", data: { result: { success, steps: [{service, action, success, error, seconds}], skipped } } }` — synchronous (up to 15 min); 400 `INVALID_RECREATE`, 409 `STATE_CONFLICT` |
-| GET | /internal/status | — | `{ state: "idle", last_operation: {...} }` |
+| GET | /internal/status | — | `{ state: "idle", data: { last_operation: { job_id, type, state, started_at, ended_at, error } } }`; `ended_at` is absent while it runs |
 | GET | /internal/health | — | `{ healthy: true }` |
 
 All responses include the current state machine state. The Go API maps these to the public API endpoints documented in Section A.

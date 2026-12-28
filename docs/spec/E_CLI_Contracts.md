@@ -376,11 +376,11 @@ Applying update plan...
 
 | Property | Value |
 |----------|-------|
-| **Input** | None (rolls back to last snapshot) |
-| **Output** | Rollback progress |
+| **Input** | None (rolls back the last update) |
+| **Output** | Waits for the end of the rollback and prints the result. `--json`: `{ status: "success" \| "failed", job_id, error }` |
 | **Side effects** | Restores DB snapshot, reverts container images |
 | **Exit code 0** | Rollback successful |
-| **Exit code 1** | Rollback failed (**CRITICAL**) |
+| **Exit code 1** | Rollback failed (**CRITICAL**), there is no update to roll back, or no result within 10 minutes |
 
 ---
 

@@ -409,6 +409,7 @@ export const api = {
       current_operation?: string;
       last_operation?: string;
       current_step?: string;
+      error?: string; // why the last operation failed
       // Set during rc36+ orchestrator self-replace window — RFC3339 timestamp
       // of when the helper container is expected to have finished recreating
       // the orchestrator. UI renders a countdown banner while this is in the
@@ -435,7 +436,7 @@ export const api = {
   orchestratorApply: (force?: boolean) =>
     request<{ message: string; steps?: Array<{ service: string; status: string }> }>('POST', `/orchestrator/apply${force ? '?force=true' : ''}`),
   orchestratorRollback: () =>
-    request<{ message: string }>('POST', '/orchestrator/rollback'),
+    request<{ status: string; job_id?: string }>('POST', '/orchestrator/rollback'),
   orchestratorHistory: () =>
     request<Array<{
       id: string; action: string; status: string; plan_summary?: string;

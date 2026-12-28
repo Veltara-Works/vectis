@@ -254,11 +254,13 @@ func (sm *StateMachine) LastOperation(ctx context.Context) (*OperationRecord, er
 	return sm.lastOperationWhere(ctx, "")
 }
 
-// LastVersionOperation returns the most recent entry that isn't a config-apply
-// recreate (#262), so rollback finds the last update's snapshot exactly as it
-// did before recreates were recorded.
-func (sm *StateMachine) LastVersionOperation(ctx context.Context) (*OperationRecord, error) {
-	return sm.lastOperationWhere(ctx, "WHERE action <> 'recreate'")
+// LastUpdate returns the most recent update, which is the one a rollback undoes.
+// Plans, config-apply recreates (#262), interrupted rollbacks and applies of a
+// plan without changes may come after it; they have no snapshot to go back to.
+// The error wraps pgx.ErrNoRows if there has been no update.
+func (sm *StateMachine) LastUpdate(ctx context.Context) (*OperationRecord, error) {
+	return sm.lastOperationWhere(ctx,
+		"WHERE action = 'apply' AND NOT (status = 'completed' AND COALESCE(snapshot_path, '') = '')")
 }
 
 func (sm *StateMachine) lastOperationWhere(ctx context.Context, where string) (*OperationRecord, error) {
