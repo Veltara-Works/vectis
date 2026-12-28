@@ -51,14 +51,14 @@ Auth column legend used throughout: `none` = public; `session` = signed admin se
 | GET | /api/v1/metrics/prometheus | Prometheus scrape endpoint (collector registered in `internal/metrics`) | super_admin |
 | POST | /api/v1/auth/login | Authenticate admin, return session cookie | none |
 | POST | /api/v1/auth/reset-request | Request password-reset email | none |
-| POST | /api/v1/auth/reset-password | Complete password reset with token | none |
+| POST | /api/v1/auth/reset-password | Complete password reset with token; signs the admin out everywhere | none |
 | GET | /api/v1/auth/oidc/providers | List enabled OIDC providers (suppressed to `[]` on Free) | none |
 | GET | /api/v1/auth/oidc/login/{provider} | Begin OIDC SSO redirect | none, gated by `oidc_sso` (browser-friendly 402+HTML on Free) |
 | GET | /api/v1/auth/oidc/callback/{provider} | OIDC SSO callback | none, gated by `oidc_sso` |
 | GET | /api/v1/auth/saml/providers | List enabled SAML providers (suppressed to `[]` unless Enterprise) | none |
 | GET | /api/v1/auth/saml/metadata/{provider} | SP metadata XML for the IdP (no secrets) | none |
 | GET | /api/v1/auth/saml/login/{provider} | Begin SP-initiated SAML SSO redirect | none, gated by `saml_sso` (browser-friendly 402+HTML on non-Enterprise) |
-| POST | /api/v1/auth/saml/acs/{provider} | SAML Assertion Consumer Service (HTTP-POST binding) | none, gated by `saml_sso`; authenticity = signed assertion + RelayState |
+| POST | /api/v1/auth/saml/acs/{provider} | SAML Assertion Consumer Service (HTTP-POST binding) | none, gated by `saml_sso`; authenticity = signed assertion + RelayState, which must match the cookie of the browser that started the sign-in (400 `SAML_INVALID_STATE`) |
 | POST | /api/v1/internal/inbound | Postfix → API inbound webhook delivery | localhost-only via socket |
 | GET | /api/v1/track/open/{token} | Open-tracking pixel | none |
 | GET | /api/v1/track/click/{token} | Click-tracking redirect | none |
@@ -87,6 +87,15 @@ Auth column legend used throughout: `none` = public; `session` = signed admin se
 3. Client sends `POST /auth/login` with `{ totp_session, totp_code }`
 4. On success, API sets a signed session cookie and returns admin profile
 
+A sign-in waiting for its TOTP code ends after 5 minutes, or when the admin's password changes.
+
+### TOTP codes
+
+These rules hold for every step that asks for a code: signing in, editing an admin (A.7) and removing TOTP.
+
+- A code works once. Using the code you signed in with for the next step returns 401 `TOTP_INVALID`; wait for the next code. A request refused for another reason, such as a weak password, doesn't use up its code.
+- After 10 wrong codes, further codes are refused with 429 `RATE_LIMITED` until 15 minutes after the first of them. A right code starts the count again. Signing in has a count of its own.
+
 ### Session management
 
 - Sessions stored in both Valkey (fast auth lookup) and Postgres (session inventory/revocation UI)
@@ -95,6 +104,7 @@ Auth column legend used throughout: `none` = public; `session` = signed admin se
 - Session cookie: `HttpOnly`, `Secure`, `SameSite=Strict`
 - Session expiry: configurable, default 24 hours
 - Session token: 256-bit random, stored as SHA-256 hash in Postgres
+- A new password, whether from `PATCH /admins/{adminID}`, a reset link or `vectis admin reset-password`, ends all of the admin's sessions and unused reset links. A browser in which admins change their own password stays signed in, with a new session. API keys keep working; `revoke_api_keys` (A.7) ends them too
 
 ---
 
@@ -149,7 +159,7 @@ Spam-list field-level extensions to `PATCH /domains/{domainID}` (`spam_threshold
 | GET | /api/v1/mailboxes | List mailboxes | session (domain_admin scoped) |
 | POST | /api/v1/mailboxes | Create mailbox (Argon2id password hash) | session |
 | GET | /api/v1/mailboxes/{mailboxID} | Get mailbox details | session |
-| PATCH | /api/v1/mailboxes/{mailboxID} | Update mailbox (quota / password / display / active) | session |
+| PATCH | /api/v1/mailboxes/{mailboxID} | Update mailbox (quota / password / display / active). Passwords have 8 to 128 characters, as when creating one (400 `WEAK_PASSWORD`) | session |
 | DELETE | /api/v1/mailboxes/{mailboxID} | Delete mailbox (`X-Confirm-Delete: true`) | session |
 | GET | /api/v1/mailboxes/{mailboxID}/sieve | List Sieve scripts for mailbox | session |
 | GET | /api/v1/mailboxes/{mailboxID}/sieve/{scriptName} | Get one Sieve script | session |
@@ -205,10 +215,12 @@ Spam-list field-level extensions to `PATCH /domains/{domainID}` (`spam_threshold
 |--------|----------|---------|------|
 | GET | /api/v1/admins | List admins | session |
 | POST | /api/v1/admins | Create admin | super |
-| PATCH | /api/v1/admins/{adminID} | Update admin (email / role / password / TOTP-confirm) | super |
+| PATCH | /api/v1/admins/{adminID} | Update admin (`email`, `role`, `password`, `domain_ids`, `revoke_api_keys`, `totp_code`) | super |
 | DELETE | /api/v1/admins/{adminID} | Delete admin | super |
 
 The Edit modal handles email + role + password + (when actor has TOTP enabled) a TOTP code in a single PATCH. There is no separate password-reset endpoint for admins — super_admin sets new password directly.
+
+A new password signs the admin out everywhere (A.3). A new email address ends unused reset links, which went to the old one. `"revoke_api_keys": true` revokes all of the admin's API keys, with or without a new password; the response then has `revoked_api_keys`, the number of keys that were active.
 
 ---
 
@@ -256,7 +268,9 @@ Webhook events emitted: `mail.sent`, `mail.delivered`, `mail.bounced` (refused f
 | GET | /api/v1/abuse/events | List abuse events | admin+ |
 | POST | /api/v1/abuse/events/{eventID}/resolve | Mark abuse event resolved | admin+ |
 | POST | /api/v1/abuse/mailboxes/{mailboxID}/suspend | Suspend a mailbox for abuse | admin+ |
-| POST | /api/v1/abuse/mailboxes/{mailboxID}/unsuspend | Restore a suspended mailbox | admin+ |
+| POST | /api/v1/abuse/mailboxes/{mailboxID}/unsuspend | Restore a suspended mailbox. From the dashboard this also starts its count for this hour again (`count_reset` in the response); with an API key the count stays, so a mailbox that reached the limit is suspended again by its next message, until the next full hour | admin+ |
+
+A mailbox that sends to more than 500 recipients within an hour (UTC clock hour, all To, Cc and Bcc recipients of every message), through the API and authenticated SMTP together, is suspended from sending. A single SMTP message to more than 500 recipients is refused with `554 5.5.3` without suspending the mailbox; the API takes at most 100 recipients per message (400 `TOO_MANY_RECIPIENTS`).
 
 ---
 

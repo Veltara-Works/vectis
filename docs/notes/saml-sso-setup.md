@@ -36,7 +36,10 @@ through your corporate identity provider (IdP) — Okta, Microsoft Entra ID
 The SP validates every assertion's **signature**, **audience** (must equal the
 SP entityID), **time window** (NotBefore / NotOnOrAfter, with clock skew),
 **recipient** (must equal the ACS URL), **InResponseTo** + **RelayState** (CSRF),
-and enforces **single-use replay protection** via Valkey.
+and enforces **single-use replay protection** via Valkey. A sign-in must finish
+in the browser it was started in, within 10 minutes: Vectis sets a cookie
+(`vectis_saml_state`) before it sends the browser to the IdP and compares it with
+the RelayState that comes back.
 
 ## URLs you will need
 
@@ -176,6 +179,7 @@ password first.
 | No SAML buttons on the login page                | Install not Enterprise-entitled, provider `enabled: false`, or no providers. |
 | `SAML_NO_ACCOUNT` (403) after IdP login          | No Vectis admin matches the asserted subject/email — create the admin first. |
 | `SAML_AUTH_FAILED` (401)                         | Assertion signature/audience/recipient/time-window/replay check failed. Confirm the IdP signs assertions, the ACS URL matches exactly, and clocks are in sync. |
+| `SAML_INVALID_STATE` (400)                       | The sign-in took longer than 10 minutes, was started in another browser, or a second one was started in another tab. It also fails if the login page was opened under a different host name than the one in the ACS URL. Go back to the Vectis login page and click the provider button again. |
 | `SAML_PROVIDER_NOT_FOUND` (404)                  | Provider key in the URL doesn't match a configured, enabled provider.        |
 | Login redirects but IdP rejects the request      | SP entityID / ACS URL registered at the IdP doesn't match this install's metadata. Re-import the SP metadata. |
 

@@ -459,11 +459,41 @@ Check deliverability: vectis domain check example.com
 
 | Property | Value |
 |----------|-------|
-| **Input** | `--email user@example.com` (required). `--password` (prompted securely if not provided). Optional: `--quota 2048`, `--display-name "User Name"` |
+| **Input** | `--email user@example.com` and `--password` (both required; the password has 8 to 128 characters). Optional: `--quota 2048`, `--display-name "User Name"` |
 | **Output** | Mailbox created confirmation |
-| **Side effects** | Inserts mailbox in Postgres; creates Maildir on disk |
+| **Side effects** | Inserts mailbox in Postgres |
 | **Exit code 0** | Mailbox added |
-| **Exit code 1** | Error (domain not found, mailbox exists, validation failed) |
+| **Exit code 1** | Error (domain not found, mailbox exists) |
+| **Exit code 2** | `--email` or `--password` missing, malformed, or the password is too short or too long |
+
+---
+
+### vectis mailbox resume-send
+
+Lets a mailbox send again after `vectis mailbox suspend-send` or an automatic suspension.
+
+| Property | Value |
+|----------|-------|
+| **Input** | `--email user@example.com` (required) |
+| **Output** | Confirmation |
+| **Side effects** | Ends the suspension in Postgres and starts the mailbox's count for this hour again in Valkey. If Valkey can't be reached, the suspension still ends and a warning says that the mailbox may be suspended again before the next full hour |
+| **Exit code 0** | Sending re-enabled |
+| **Exit code 1** | Error (domain or mailbox not found, database unreachable) |
+| **Exit code 2** | `--email` missing or malformed |
+
+---
+
+### vectis admin reset-password
+
+Gives an admin a new random password, for when nobody can sign in or receive a reset link. Run it as a one-shot container; `vectis admin reset-password --help` has the full command.
+
+| Property | Value |
+|----------|-------|
+| **Input** | Optional: the admin's email address (default: `admin_email` in `secrets.yaml`) |
+| **Output** | `admin_email=…` and `admin_password=…` |
+| **Side effects** | Replaces the password hash in Postgres, cancels unused reset links and ends all of the admin's sessions. API keys keep working. If Valkey can't be reached, the password still changes and a warning says how to end the sessions |
+| **Exit code 0** | Password changed |
+| **Exit code 1** | Error (no such admin, database unreachable) |
 
 ---
 

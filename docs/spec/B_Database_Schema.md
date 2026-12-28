@@ -162,7 +162,7 @@ CREATE INDEX idx_sessions_expires ON sessions(expires_at);
 - `ON DELETE CASCADE` on `admin_id`: Deleting an admin automatically removes their sessions.
 - `token_hash`: The actual session token is only sent to the client (in the cookie). The server stores only the SHA-256 hash. This means a database leak doesn't directly expose session tokens.
 - A background task (or Valkey TTL) cleans up expired sessions. Postgres rows are cleaned by a periodic sweep.
-- `logout-all` operation: Delete all Valkey keys for the admin + delete all Postgres rows for the admin.
+- `logout-all` operation, and any change of the admin's password: delete the Valkey keys of all the admin's sessions, then their Postgres rows. The sessions are looked up in both, because after a database restore, sessions newer than the backup have no row. If Valkey can't be reached, the rows stay and the operation fails, so the sessions remain listed and it can be repeated.
 
 ---
 
