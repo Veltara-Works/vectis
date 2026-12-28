@@ -3,13 +3,18 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/Veltara-Works/vectis/internal/config"
 	vectistls "github.com/Veltara-Works/vectis/internal/tls"
 	"github.com/spf13/cobra"
 )
@@ -33,7 +38,7 @@ var tlsGenerateInternalCmd = &cobra.Command{
 
 var tlsStatusCmd = &cobra.Command{
 	Use:   "status",
-	Short: "Show TLS certificate status for all services",
+	Short: "Show the TLS certificates that web, SMTP and IMAP present",
 	RunE:  runTLSStatus,
 }
 
@@ -156,60 +161,123 @@ func runTLSGenerateInternal(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// certStatus is one row of `vectis tls status`.
+type certStatus struct {
+	Service   string              `json:"service"`
+	Info      *vectistls.CertInfo `json:"info,omitempty"`
+	Untrusted string              `json:"untrusted,omitempty"`
+	Error     string              `json:"error,omitempty"`
+}
+
 func runTLSStatus(cmd *cobra.Command, args []string) error {
 	jsonOutput, _ := cmd.Flags().GetBool("json")
 
-	certPaths := map[string]string{
-		"mail":        tlsCertDir + "/fullchain.pem",
-		"internal-ca": vectistls.InternalCertDir + "/ca.pem",
-		"orch-server": vectistls.InternalCertDir + "/server.pem",
-		"api-client":  vectistls.InternalCertDir + "/client.pem",
+	statuses, err := publicCertStatuses(cmd)
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
+		os.Exit(1)
 	}
-
-	type certStatus struct {
-		Service string              `json:"service"`
-		Info    *vectistls.CertInfo `json:"info,omitempty"`
-		Error   string              `json:"error,omitempty"`
-	}
-
-	var statuses []certStatus
-	for service, path := range certPaths {
-		info, err := vectistls.ReadCertInfo(path)
-		if err != nil {
-			statuses = append(statuses, certStatus{Service: service, Error: err.Error()})
-		} else {
-			statuses = append(statuses, certStatus{Service: service, Info: info})
+	// Certificates between the api and the orchestrator, if mTLS is set up.
+	for _, c := range []struct{ service, file string }{
+		{"internal-ca", "ca.pem"}, {"orch-server", "server.pem"}, {"api-client", "client.pem"},
+	} {
+		path := filepath.Join(vectistls.InternalCertDir, c.file)
+		if _, err := os.Stat(path); err == nil {
+			statuses = append(statuses, fileCertStatus(c.service, path))
 		}
 	}
 
 	if jsonOutput {
 		out, _ := json.MarshalIndent(statuses, "", "  ")
 		fmt.Fprintln(cmd.OutOrStdout(), string(out))
-	} else {
-		for _, s := range statuses {
-			if s.Error != "" {
-				fmt.Fprintf(cmd.OutOrStdout(), "%-10s ✗ %s\n", s.Service+":", s.Error)
-			} else {
-				icon := "✓"
-				if s.Info.IsExpired {
-					icon = "✗ EXPIRED"
-				} else if s.Info.DaysLeft < 14 {
-					icon = "! expiring soon"
-				}
-				fmt.Fprintf(cmd.OutOrStdout(), "%-10s %s  CN=%s  expires=%s  days_left=%d\n",
-					s.Service+":", icon, s.Info.Subject,
-					s.Info.NotAfter.Format("2006-01-02"), s.Info.DaysLeft)
-			}
-		}
+		return nil
+	}
+	for _, s := range statuses {
+		fmt.Fprint(cmd.OutOrStdout(), s.text(time.Now()))
 	}
 	return nil
+}
+
+// publicCertStatuses reports the certificates users get to see. On the server
+// that is what web, SMTP and IMAP present, which also shows whether they have
+// loaded a renewed one. With --cert-dir, or where there is no config.yaml (inside
+// the cert-extractor container), it is the file the mail services read.
+func publicCertStatuses(cmd *cobra.Command) ([]certStatus, error) {
+	file := []certStatus{fileCertStatus("mail", filepath.Join(tlsCertDir, "fullchain.pem"))}
+	if cmd.Flags().Changed("cert-dir") {
+		return file, nil
+	}
+	hostname := tlsHostname
+	if hostname == "" {
+		configDir, err := cmd.Flags().GetString("config-dir")
+		if err != nil {
+			return nil, err
+		}
+		cfg, err := config.LoadConfig(filepath.Join(configDir, "config.yaml"))
+		if errors.Is(err, fs.ErrNotExist) && file[0].Error == "" {
+			return file, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		hostname = cfg.Hostname
+	}
+
+	listeners := vectistls.Listeners("127.0.0.1", "127.0.0.1", "127.0.0.1")
+	statuses := make([]certStatus, len(listeners))
+	var wg sync.WaitGroup
+	for i, l := range listeners {
+		wg.Go(func() {
+			statuses[i].Service = l.Name
+			cert, err := vectistls.FetchServedCert(cmd.Context(), l, hostname)
+			if err != nil {
+				statuses[i].Error = err.Error()
+				return
+			}
+			statuses[i].Info, statuses[i].Untrusted = &cert.CertInfo, cert.Untrusted
+		})
+	}
+	wg.Wait()
+	return statuses, nil
+}
+
+func fileCertStatus(service, path string) certStatus {
+	info, err := vectistls.ReadCertInfo(path)
+	if err != nil {
+		return certStatus{Service: service, Error: err.Error()}
+	}
+	return certStatus{Service: service, Info: info}
+}
+
+func (s certStatus) text(now time.Time) string {
+	if s.Error != "" {
+		return fmt.Sprintf("%-10s ✗ %s\n", s.Service+":", s.Error)
+	}
+	icon, note := "✓", ""
+	switch {
+	case s.Info.Temporary:
+		icon, note = "! temporary", "stands in until there is a real certificate"
+	case s.Info.IsExpired:
+		icon = "✗ EXPIRED"
+	case s.Info.ExpiresSoon(now, 14):
+		icon = "! expiring soon"
+	case s.Untrusted != "":
+		icon, note = "! not trusted by this machine", s.Untrusted
+	}
+	line := fmt.Sprintf("%-10s %s  CN=%s  issuer=%s  expires=%s  days_left=%d\n",
+		s.Service+":", icon, s.Info.Subject, s.Info.Issuer, s.Info.NotAfter.Format("2006-01-02"), s.Info.DaysLeft)
+	if note != "" {
+		line += fmt.Sprintf("%-10s   %s\n", "", note)
+	}
+	return line
 }
 
 func init() {
 	tlsGenerateSelfSignedCmd.Flags().StringVar(&tlsCertDir, "cert-dir", "/etc/ssl/mail", "Directory to write certificates")
 	tlsGenerateSelfSignedCmd.Flags().StringVar(&tlsHostname, "hostname", "", "Hostname for the certificate")
 	tlsGenerateInternalCmd.Flags().StringVar(&tlsInternalCertDir, "cert-dir", vectistls.InternalCertDir, "Directory to write internal mTLS certificates")
-	tlsStatusCmd.Flags().StringVar(&tlsCertDir, "cert-dir", "/etc/ssl/mail", "Directory containing certificates")
+	tlsStatusCmd.Flags().StringVar(&tlsCertDir, "cert-dir", "/etc/ssl/mail", "Read the certificate file in this directory instead of asking the services")
+	tlsStatusCmd.Flags().StringVar(&tlsHostname, "hostname", "", "Hostname to ask for (default: hostname in config.yaml)")
 
 	tlsExtractTraefikCmd.Flags().StringVar(&tlsExtractACMEJSON, "acme-json", "/var/traefik/acme/acme.json", "Path to Traefik's acme.json")
 	tlsExtractTraefikCmd.Flags().StringVar(&tlsExtractOutDir, "out-dir", "/etc/ssl/mail", "Directory to write fullchain.pem + privkey.pem")

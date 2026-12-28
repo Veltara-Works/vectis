@@ -69,7 +69,8 @@ This is not exhaustive — it covers the critical-path failures that must be han
 | Valkey OOM | Docker HEALTHCHECK (PING fails) | ERROR | Alert; services degrade (no sessions = admins logged out, no queue = background tasks halt) | Flush cache DB: `docker compose exec valkey valkey-cli -n 0 FLUSHDB`; restart Valkey; increase memory limit |
 | Disk full (mail storage) | Dovecot rejects delivery; periodic df check by health monitor | ERROR | Alert immediately with disk usage details | Archive old mail; expand disk; add quota limits; `vectis mailbox update --quota` |
 | Disk full (Postgres) | Postgres stops accepting writes | CRITICAL | Alert immediately | Free disk space; Postgres may need WAL cleanup; restart if needed |
-| TLS certificate renewal failure | Traefik logs show ACME renewal error | WARN | Traefik retries automatically; alert after 3 failures (certificates expire in <7 days) | Check DNS is pointing correctly; check Traefik logs; manual certbot if needed |
+| TLS certificate not renewed, or renewed but not loaded | The API looks once an hour at the certificate that web (443), SMTP (465) and IMAP (993) present (#430) | WARN from 14 days before it expires (or a third of its lifetime, if shorter); CRITICAL once expired | Traefik retries automatically; alert once a day, and a notice on the dashboard | `vectis tls status` shows which service is affected; check that the hostname's DNS and port 80 are right; check Traefik logs |
+| No TLS certificate issued | As above: a temporary certificate for more than 3 hours | WARN | Traefik retries automatically; alert once a day, and a notice on the dashboard | As above |
 | Rspamd high CPU (sustained) | Container CPU usage >90% for >5 minutes | WARN | Alert | Check for misconfigured rules; increase resource limits; consider disabling neural module |
 | Mail queue growing | Postfix queue size exceeds threshold | WARN | Alert | `vectis logs postfix`; check for delivery issues; `docker compose exec postfix postqueue -p` |
 
@@ -143,3 +144,4 @@ alerts:
 - Same alert is not sent more than once per 15 minutes (configurable)
 - Alert cleared when the condition resolves (sends a recovery notification)
 - CRITICAL alerts bypass deduplication — always sent immediately
+- Certificate alerts (`tls`) of either severity repeat once a day. If email alerts are off, they go to the admin's address (`api.admin_email`) anyway, as failed backups do

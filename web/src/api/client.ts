@@ -53,6 +53,18 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
   return json.data as T
 }
 
+export interface CertHealth {
+  status: 'valid' | 'expiring' | 'temporary' | 'expired'
+  subject?: string
+  days_left?: number // absent on the last day
+}
+
+export interface Health {
+  status: string
+  services: Record<string, { status: string; response_ms: number; error?: string }>
+  tls?: { web?: CertHealth; mail?: CertHealth } // absent until the first check
+}
+
 export interface StarterLimits {
   over_limit: boolean // on Starter and above its limits
   domains: number
@@ -258,7 +270,7 @@ export const api = {
   // probes=true also checks postfix, dovecot, rspamd and traefik over the
   // network (cached ~15 s server-side); they never change the overall status.
   health: (probes = false) =>
-    request<{ status: string; services: Record<string, { status: string; response_ms: number; error?: string }> }>('GET', probes ? '/health?probes=1' : '/health'),
+    request<Health>('GET', probes ? '/health?probes=1' : '/health'),
 
   // Domains
   listDomains: () => request<Array<{

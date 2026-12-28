@@ -55,6 +55,16 @@ describe('DashboardPage', () => {
     expect(screen.getAllByText('unchecked')).toHaveLength(2) // rspamd, traefik
   })
 
+  it('warns about the certificate the health check reports (#430)', async () => {
+    mockApi.health.mockResolvedValue({
+      status: 'healthy', services: {},
+      tls: { web: { status: 'expiring', days_left: 9 }, mail: { status: 'expiring', days_left: 9 } },
+    })
+    mockApi.listDomains.mockResolvedValue([])
+    renderWithRouter(<DashboardPage />)
+    expect(await screen.findByText(/TLS certificate expires in 9 days/)).toBeInTheDocument()
+  })
+
   it('shows the release-integrity card for a super_admin', async () => {
     mockApi.health.mockResolvedValue({ status: 'healthy', services: {} })
     mockApi.listDomains.mockResolvedValue([])

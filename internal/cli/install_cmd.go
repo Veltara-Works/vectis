@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,6 +19,7 @@ import (
 	"github.com/Veltara-Works/vectis/internal/config"
 	"github.com/Veltara-Works/vectis/internal/dkim"
 	"github.com/Veltara-Works/vectis/internal/engine"
+	vectistls "github.com/Veltara-Works/vectis/internal/tls"
 	"github.com/spf13/cobra"
 )
 
@@ -73,8 +73,8 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	if cfg.Hostname == "" || strings.HasSuffix(cfg.Hostname, ".example.com") || cfg.Hostname == "example.com" {
 		fail("config.yaml 'hostname' is still the placeholder (%q).\n\n"+
 			"  Edit %s/config.yaml and set 'hostname' to the FQDN that points at this\n"+
-			"  server (e.g. mail.yourdomain.com). Also set 'tls.email' to the address\n"+
-			"  Let's Encrypt should use for renewal reminders. Then re-run `vectis install`.",
+			"  server (e.g. mail.yourdomain.com). Also set 'tls.email' to an address you\n"+
+			"  control, for your Let's Encrypt account. Then re-run `vectis install`.",
 			cfg.Hostname, configDir)
 	}
 
@@ -91,8 +91,8 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	if cfg.TLS.Provider == "letsencrypt" {
 		if cfg.TLS.Email == "" || isPlaceholderEmail(cfg.TLS.Email) {
 			fail("config.yaml 'tls.email' is still the placeholder (%q).\n\n"+
-				"  Edit %s/config.yaml and set 'tls.email' to a real address you control —\n"+
-				"  Let's Encrypt will send cert-renewal reminders there. Then re-run `vectis install`.",
+				"  Edit %s/config.yaml and set 'tls.email' to a real address you control:\n"+
+				"  your Let's Encrypt account is registered with it. Then re-run `vectis install`.",
 				cfg.TLS.Email, configDir)
 		}
 		if isMalformedEmail(cfg.TLS.Email) {
@@ -722,53 +722,16 @@ func generateRandomPassword(nbytes int) (string, error) {
 // default. Returns the issuer CN (e.g. "R12" for Let's Encrypt) on
 // success, or "" on timeout.
 //
-// Uses crypto/tls.Dial with InsecureSkipVerify because we're only
-// inspecting the cert metadata, not trusting it for communication. SNI
-// is set to hostname so Traefik serves the right cert instead of the
-// default.
-//
-// When Traefik hasn't yet obtained a cert (rate-limited, challenge
-// failed, still retrying), it serves a self-signed "TRAEFIK DEFAULT
-// CERT" — issuer.CommonName == "TRAEFIK DEFAULT CERT". We treat any
-// non-default issuer as success, including custom intermediates, so
+// When Traefik hasn't yet obtained a cert (rate-limited, challenge failed, still
+// retrying), it serves its self-signed default. Any other issuer counts, so
 // operators using a non-Let's-Encrypt ACME CA don't false-fail here.
 func waitForTrustedCert(hostname string, timeout time.Duration) string {
-	deadline := time.Now().Add(timeout)
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-
-	for time.Now().Before(deadline) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		rawConn, err := dialer.DialContext(ctx, "tcp", "127.0.0.1:443")
-		cancel()
-		if err != nil {
-			time.Sleep(3 * time.Second)
-			continue
+	web := vectistls.Listeners("127.0.0.1", "", "")[0]
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(3 * time.Second) {
+		cert, err := vectistls.FetchServedCert(context.Background(), web, hostname)
+		if err == nil && !cert.Temporary && cert.Issuer != "" {
+			return cert.Issuer
 		}
-		conn := tls.Client(rawConn, &tls.Config{
-			ServerName:         hostname,
-			InsecureSkipVerify: true, //nolint:gosec // inspecting only
-		})
-		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-			_ = conn.Close()
-			time.Sleep(3 * time.Second)
-			continue
-		}
-		if err := conn.Handshake(); err != nil {
-			_ = conn.Close()
-			time.Sleep(3 * time.Second)
-			continue
-		}
-		certs := conn.ConnectionState().PeerCertificates
-		_ = conn.Close()
-		if len(certs) == 0 {
-			time.Sleep(3 * time.Second)
-			continue
-		}
-		issuer := certs[0].Issuer.CommonName
-		if issuer != "" && !strings.Contains(strings.ToUpper(issuer), "TRAEFIK") {
-			return issuer
-		}
-		time.Sleep(3 * time.Second)
 	}
 	return ""
 }

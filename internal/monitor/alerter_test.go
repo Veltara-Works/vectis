@@ -49,8 +49,8 @@ func TestAlerter_EmailReady(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			a := NewAlerter(nil, tc.cfg, config.AlertWebhookConfig{}, "mail.example.com", mustLogger())
-			if got := a.emailReady(); got != tc.wantOK {
-				t.Errorf("emailReady() = %v, want %v", got, tc.wantOK)
+			if got := a.EmailReady(); got != tc.wantOK {
+				t.Errorf("EmailReady() = %v, want %v", got, tc.wantOK)
 			}
 		})
 	}

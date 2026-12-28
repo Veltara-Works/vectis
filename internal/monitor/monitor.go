@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,7 +25,13 @@ type Config struct {
 	DiskWarnPercent int           // default 80
 	QueueWarnSize   int           // default 100
 	CertWarnDays    int           // default 14
-	CertDir         string        // path to TLS certificate directory
+
+	// Certificate check: the TLS ports to look at (none = no check) and the name
+	// to ask for. CertTemporaryOK is for installs without a certificate provider,
+	// where nothing is going to replace a temporary certificate.
+	CertListeners   []vectistls.Listener
+	Hostname        string
+	CertTemporaryOK bool
 
 	// Backup-age check (C-1). When BackupEnabled is true the monitor flags a
 	// stale or absent last-successful-backup. Schedule/Timezone are the effective
@@ -42,7 +48,6 @@ func DefaultConfig() Config {
 		DiskWarnPercent: 80,
 		QueueWarnSize:   100,
 		CertWarnDays:    14,
-		CertDir:         "/var/vectis/certs",
 	}
 }
 
@@ -63,6 +68,12 @@ type Monitor struct {
 
 	vkMemMu sync.Mutex     // serialises checkValkeyMemory (read, decide, alert): RunCheck can also run from the API
 	vkMem   valkeyMemState // eviction baseline for checkValkeyMemory
+
+	certRun    sync.Mutex                   // serialises checkCerts
+	certNext   time.Time                    // when to look again; guarded by certRun
+	certs      atomic.Pointer[[]CertResult] // what the ports presented last; read by the health endpoint
+	certNotify func(message string)
+	fetchCert  func(ctx context.Context, l vectistls.Listener, hostname string) (*vectistls.ServedCert, error) // injectable for tests
 
 	// backupProvider, when set, returns the LIVE effective backup settings on
 	// every check. Preferred over the static cfg.Backup* fields so a runtime
@@ -108,6 +119,7 @@ func New(db *pgxpool.Pool, vk valkey.Client, alerter *Alerter, cfg Config, logge
 		dockerCLI:   dockerCLI,
 		postfixExec: dockerCLI,
 		now:         time.Now,
+		fetchCert:   vectistls.FetchServedCert,
 	}
 }
 
@@ -124,6 +136,7 @@ func (m *Monitor) SetBackupSettingsProvider(fn func() (enabled bool, schedule, t
 func (m *Monitor) Start() {
 	m.startOnce.Do(func() {
 		m.logger.Info("starting health monitor", "interval", m.cfg.CheckInterval)
+		m.certNext = m.now().Add(certFirstLook)
 		go m.loop()
 	})
 }
@@ -137,9 +150,13 @@ func (m *Monitor) Stop() {
 	})
 }
 
-// RunCheck executes all health checks once. Suitable for manual triggering
-// via API or CLI.
+// RunCheck executes all health checks once, including the certificate check
+// that otherwise runs hourly. Suitable for manual triggering via the API.
 func (m *Monitor) RunCheck(ctx context.Context) {
+	m.runChecks(ctx, true)
+}
+
+func (m *Monitor) runChecks(ctx context.Context, manual bool) {
 	m.logger.Debug("running health checks")
 
 	if m.dockerCLI {
@@ -149,7 +166,7 @@ func (m *Monitor) RunCheck(ctx context.Context) {
 	if m.postfixExec {
 		m.checkMailQueue(ctx)
 	}
-	m.checkCertExpiry(ctx)
+	m.checkCerts(ctx, manual)
 	m.checkPostgres(ctx)
 	m.checkValkey(ctx)
 	m.checkValkeyMemory(ctx)
@@ -159,7 +176,7 @@ func (m *Monitor) RunCheck(ctx context.Context) {
 func (m *Monitor) loop() {
 	// Run an initial check immediately on start.
 	ctx := context.Background()
-	m.RunCheck(ctx)
+	m.runChecks(ctx, false)
 
 	ticker := time.NewTicker(m.cfg.CheckInterval)
 	defer ticker.Stop()
@@ -169,7 +186,7 @@ func (m *Monitor) loop() {
 		case <-m.stopCh:
 			return
 		case <-ticker.C:
-			m.RunCheck(ctx)
+			m.runChecks(ctx, false)
 		}
 	}
 }
@@ -278,30 +295,6 @@ func (m *Monitor) checkMailQueue(ctx context.Context) {
 			fmt.Sprintf("Mail queue has %d messages (threshold: %d)", size, m.cfg.QueueWarnSize))
 	} else {
 		m.alerter.ResolveService(ctx, "queue")
-	}
-}
-
-// checkCertExpiry checks TLS certificate expiry dates.
-func (m *Monitor) checkCertExpiry(ctx context.Context) {
-	certPath := filepath.Join(m.cfg.CertDir, "fullchain.pem")
-	info, err := vectistls.ReadCertInfo(certPath)
-	if err != nil {
-		m.logger.Debug("cert expiry check failed", "error", err)
-		return
-	}
-
-	if info.IsExpired {
-		m.alerter.Send(ctx, "CRITICAL", "tls",
-			fmt.Sprintf("TLS certificate has expired (subject: %s)", info.Subject))
-		m.alerter.ResolveServiceExcept(ctx, "tls", "critical")
-	} else if info.DaysLeft <= m.cfg.CertWarnDays {
-		m.alerter.Send(ctx, "WARN", "tls",
-			fmt.Sprintf("TLS certificate expires in %d days (subject: %s)", info.DaysLeft, info.Subject))
-		m.alerter.ResolveServiceExcept(ctx, "tls", "warn")
-	} else {
-		// Clears both tls:warn and tls:critical — the old code resolved only
-		// tls:warn, so a renewed cert never cleared a prior expiry CRITICAL.
-		m.alerter.ResolveService(ctx, "tls")
 	}
 }
 

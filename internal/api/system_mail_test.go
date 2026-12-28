@@ -60,19 +60,19 @@ func TestCheckSystemMail(t *testing.T) {
 	const host = "mail.example.com"
 	const strictReject = "v=DMARC1; p=reject; adkim=s; aspf=s"
 	tests := []struct {
-		name       string
-		hostname   string // default host
-		spf        []string
-		dmarc      map[string]string // name (without _dmarc.) → record
-		signed     []string          // hosted domains with a published DKIM key
-		unpublished string           // ... except this one
-		stale      bool              // DNS has a different key
-		addrs      []string          // default one public IPv4
-		mx         map[string][]string
-		down       []string
-		wantStatus string
-		wantRecord bool
-		wantDetail string
+		name        string
+		hostname    string // default host
+		spf         []string
+		dmarc       map[string]string // name (without _dmarc.) → record
+		signed      []string          // hosted domains with a published DKIM key
+		unpublished string            // ... except this one
+		stale       bool              // DNS has a different key
+		addrs       []string          // default one public IPv4
+		mx          map[string][]string
+		down        []string
+		wantStatus  string
+		wantRecord  bool
+		wantDetail  string
 	}{
 		{name: "hosted parent, relaxed DMARC", signed: []string{"example.com"},
 			dmarc: map[string]string{"example.com": "v=DMARC1; p=reject"}, wantStatus: "pass", wantDetail: "DKIM"},

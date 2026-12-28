@@ -48,7 +48,7 @@ func GenerateSelfSignedPlaceholder(certDir, hostname string) error {
 	return generateSelfSigned(selfSignedOptions{
 		CertDir:      certDir,
 		Hostname:     hostname,
-		Organization: "VECTIS PLACEHOLDER — awaiting Let's Encrypt",
+		Organization: placeholderOrg + " — awaiting Let's Encrypt",
 		Validity:     7 * 24 * time.Hour,
 		WriteCertPem: true,
 	})
@@ -124,9 +124,9 @@ func generateSelfSigned(opts selfSignedOptions) error {
 	return nil
 }
 
-// CertInfo holds information about a TLS certificate on disk.
+// CertInfo describes a TLS certificate.
 type CertInfo struct {
-	Path      string    `json:"path"`
+	Path      string    `json:"path,omitempty"` // empty if it wasn't read from a file
 	Subject   string    `json:"subject"`
 	Issuer    string    `json:"issuer"`
 	DNSNames  []string  `json:"dns_names"`
@@ -134,6 +134,18 @@ type CertInfo struct {
 	NotAfter  time.Time `json:"not_after"`
 	IsExpired bool      `json:"is_expired"`
 	DaysLeft  int       `json:"days_left"`
+	Temporary bool      `json:"temporary,omitempty"` // stands in until the real certificate arrives
+}
+
+// ExpiresSoon reports whether the certificate has no more than warnDays left, or
+// than a third of its lifetime if that is less: one that lasts six days isn't
+// late when it has four to go.
+func (c CertInfo) ExpiresSoon(now time.Time, warnDays int) bool {
+	warn := time.Duration(warnDays) * 24 * time.Hour
+	if third := c.NotAfter.Sub(c.NotBefore) / 3; third < warn {
+		warn = third
+	}
+	return c.NotAfter.Sub(now) <= warn
 }
 
 // ReadCertInfo reads a PEM certificate file and returns its metadata.
@@ -153,9 +165,13 @@ func ReadCertInfo(certPath string) (*CertInfo, error) {
 		return nil, fmt.Errorf("parse certificate: %w", err)
 	}
 
-	now := time.Now()
-	return &CertInfo{
-		Path:      certPath,
+	info := certInfo(cert, time.Now())
+	info.Path = certPath
+	return &info, nil
+}
+
+func certInfo(cert *x509.Certificate, now time.Time) CertInfo {
+	return CertInfo{
 		Subject:   cert.Subject.CommonName,
 		Issuer:    cert.Issuer.CommonName,
 		DNSNames:  cert.DNSNames,
@@ -163,5 +179,6 @@ func ReadCertInfo(certPath string) (*CertInfo, error) {
 		NotAfter:  cert.NotAfter,
 		IsExpired: now.After(cert.NotAfter),
 		DaysLeft:  int(cert.NotAfter.Sub(now).Hours() / 24),
-	}, nil
+		Temporary: isTemporary(cert),
+	}
 }

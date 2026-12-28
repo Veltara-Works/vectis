@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { Link } from 'react-router'
-import { api, ApiError, type UpdateStatus, type VerifyStatus } from '../api/client.ts'
+import { api, ApiError, type Health, type UpdateStatus, type VerifyStatus } from '../api/client.ts'
+import CertNotice from '../components/CertNotice.tsx'
 import VerifyStatusCard from '../components/VerifyStatusCard.tsx'
 import { extractError } from '../lib/errors.ts'
 
@@ -12,7 +13,7 @@ interface SetupProgress {
 }
 
 export default function DashboardPage() {
-  const [health, setHealth] = useState<{ status: string; services: Record<string, { status: string; response_ms: number; error?: string }> } | null>(null)
+  const [health, setHealth] = useState<Health | null>(null)
   const [domains, setDomains] = useState<Array<{ id: string; name: string; active: boolean; verification_status?: string }>>([])
   const [error, setError] = useState('')
   const [verify, setVerify] = useState<VerifyStatus | null>(null)
@@ -93,6 +94,8 @@ export default function DashboardPage() {
           No action is needed. This page will refresh itself when update is completed. Please wait.
         </div>
       )}
+
+      <CertNotice tls={health?.tls} />
 
       {updates?.enabled && updates.last.update_available && updates.last.latest && (
         <div className="alert alert-info" role="status" style={{ marginBottom: '0.75rem' }}>

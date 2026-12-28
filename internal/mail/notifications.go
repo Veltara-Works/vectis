@@ -123,25 +123,34 @@ Check server logs for details:
 	return err
 }
 
-// SendCertExpiring notifies admin that a TLS certificate is expiring soon.
-func (n *NotificationSender) SendCertExpiring(toEmail, domain string, daysLeft int) error {
+// SendCertWarning tells the admin that the server's TLS certificate is about to
+// expire, has expired, or was never issued. message says which, and for what.
+func (n *NotificationSender) SendCertWarning(toEmail, message string, ownCertificate bool) error {
+	help := fmt.Sprintf(`Let's Encrypt certificates renew by themselves. If that stopped working, the
+reason is usually in the log of the web server:
+  sudo docker logs vectis-traefik 2>&1 | grep -i acme
+
+A common cause is that port 80 can't be reached from the internet, or that
+%s no longer points to this server.`, n.hostname)
+	if ownCertificate {
+		help = `This server uses your own certificate: put the renewed files in the place of
+the old ones (tls.cert_path and tls.key_path in config.yaml).`
+	}
 	msg := &Message{
 		From:    n.from(),
 		To:      []Address{{Email: toEmail}},
-		Subject: fmt.Sprintf("[ALERT] TLS Certificate Expiring — %s", domain),
-		TextBody: fmt.Sprintf(`The TLS certificate for %s expires in %d days.
+		Subject: fmt.Sprintf("[ALERT] TLS certificate — %s", n.hostname),
+		TextBody: fmt.Sprintf(`%s
 
-Check certificate status:
-  vectis tls status
+See which certificate each service uses, on the server:
+  sudo vectis tls status
 
-If using Let's Encrypt, Traefik renews the cert automatically and the
-cert-extractor sidecar mirrors it into the mail-certs volume. If the
-cert has not rotated, check:
-  docker logs vectis-traefik
-  docker logs vectis-cert-extractor
+%s
+
+This email is sent once a day until the problem is solved.
 
 — Vectis Mail Server (%s)
-`, domain, daysLeft, n.hostname),
+`, message, help, n.hostname),
 	}
 
 	_, err := n.sender.Send(msg)

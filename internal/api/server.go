@@ -502,12 +502,24 @@ func (s *Server) StartMonitor() {
 	)
 
 	monCfg := monitor.DefaultConfig()
-	if s.dkimBasePath != "" {
-		// Certs directory sits alongside the DKIM key base path.
-		monCfg.CertDir = s.dkimBasePath + "/../certs"
-	}
+	monCfg.Hostname = s.hostname
+	monCfg.CertListeners = vectistls.Listeners("vectis-traefik", "vectis-postfix", "vectis-dovecot")
+	monCfg.CertTemporaryOK = s.cfg.TLS.Provider == ""
 
 	s.monitor = monitor.New(s.db, s.vk, s.alerter, monCfg, s.logger.With("component", "monitor"))
+	// Email alerts are off by default. Like a failed backup, a certificate that
+	// runs out is something the admin hears about anyway.
+	if !s.alerter.EmailReady() && s.notifications != nil && s.secrets.API.AdminEmail != "" {
+		s.monitor.SetCertNotifier(func(message string) {
+			// In the background: the sender has no deadline of its own, and the
+			// monitor's other checks must not wait for a stalled mail server.
+			go func() {
+				if err := s.notifications.SendCertWarning(s.secrets.API.AdminEmail, message, s.cfg.TLS.Provider == "custom"); err != nil {
+					s.logger.Error("send certificate warning", "error", err)
+				}
+			}()
+		})
+	}
 	// Feed the LIVE effective backup settings into the monitor so it can flag a
 	// stale/absent last-successful-backup (C-1). A provider (not a snapshot) so a
 	// runtime schedule change via the admin UI takes effect without a restart —

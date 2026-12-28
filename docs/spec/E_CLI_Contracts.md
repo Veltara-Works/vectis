@@ -162,8 +162,26 @@ orchestrator   healthy    14d 3h      0.0%    28 MB
 | **Input** | Optional: `--service NAME` for single service detail |
 | **Output** | Per-service health with check details and response times |
 | **Side effects** | None |
-| **Exit code 0** | All healthy |
+| **Exit code 0** | All healthy (a container without a healthcheck counts as healthy while it runs) |
 | **Exit code 1** | One or more unhealthy |
+
+### vectis tls status
+
+| Property | Value |
+|----------|-------|
+| **Input** | Optional: `--hostname NAME` (default: `hostname` in `config.yaml`), `--cert-dir DIR` to read `fullchain.pem` there instead of asking the services |
+| **Output** | The certificate that web (443), SMTP (465) and IMAP (993) present on this server: name, issuer, expiry, and whether it is temporary, expiring, expired or not trusted. Also the API ↔ orchestrator certificates, if mTLS is set up. Inside the cert-extractor container, which has no `config.yaml`, the file the mail services read |
+| **Side effects** | None |
+| **Exit code 0** | Status shown |
+| **Exit code 1** | `config.yaml` can't be read |
+
+**Example output:**
+
+```
+web:       ✓  CN=mail.example.com  issuer=R12  expires=2027-02-28  days_left=62
+smtp:      ! expiring soon  CN=mail.example.com  issuer=R12  expires=2027-01-06  days_left=9
+imap:      ! expiring soon  CN=mail.example.com  issuer=R12  expires=2027-01-06  days_left=9
+```
 
 ---
 
