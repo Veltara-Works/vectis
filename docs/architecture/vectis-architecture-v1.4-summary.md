@@ -43,7 +43,7 @@
 | Update Orchestrator | Atomic updates, rollback, versioning |
 | ValidonX Agent | Optional licensing container |
 | Traefik | Reverse proxy + automatic SSL for HTTP |
-| cert-extractor sidecar | Splits Traefik's `acme.json` into PEM and HUPs mail services on cert rotation (replaces former acme.sh sidecar; see ADR-009) |
+| cert-extractor sidecar | Splits Traefik's `acme.json` into PEM, or checks and copies the operator's own certificate, and reloads the services on cert rotation (replaces former acme.sh sidecar; see ADR-009) |
 
 ---
 
@@ -69,10 +69,10 @@
 7. **Direct SQL lookups** — Postfix/Dovecot query Postgres for domains/mailboxes/aliases (live, no reload needed)
 8. **TCP LMTP** between Postfix and Dovecot (port 24, over Docker network)
 9. **Forward-only migrations** with snapshot-based rollback (golang-migrate, embedded)
-10. **Docker socket** mounted by three containers per ADR-017: orchestrator (ro), promtail (ro), cert-extractor (rw, for cert-rotation HUP)
+10. **Docker socket** mounted by three containers per ADR-017: orchestrator (ro), promtail (ro), cert-extractor (rw, for reloads on cert rotation)
 11. **Four container networks:** frontend, mail, data, orchestrator
 12. **Three Postgres users:** vectis_postfix (read-only), vectis_dovecot (read-only), vectis_api (full)
-13. **cert-extractor sidecar** reuses Traefik's ACME certs for SMTP/IMAP — single ACME flow, no separate sidecar (see ADR-009)
+13. **cert-extractor sidecar** reuses Traefik's ACME certs for SMTP/IMAP, or hands the operator's own certificate to web and mail — single ACME flow, no separate sidecar (see ADR-009)
 14. **GHCR** for container images (public-read Free, private Pro)
 
 ---
