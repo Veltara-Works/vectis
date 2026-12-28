@@ -1,11 +1,32 @@
 package api
 
 import (
+	"crypto/subtle"
 	"net/http"
 
+	"github.com/Veltara-Works/vectis/internal/auth"
 	"github.com/Veltara-Works/vectis/internal/validonx"
 	"github.com/go-chi/chi/v5"
 )
+
+// samlStateCookieName holds the RelayState of the sign-in this browser started.
+const samlStateCookieName = "vectis_saml_state"
+
+// setSAMLStateCookie ties a SAML sign-in to the browser that started it, as
+// setOIDCStateCookie does for OIDC (see there for why). SameSite=None instead
+// of Lax: the IdP returns the browser with a cross-site POST, which carries
+// neither Lax nor Strict cookies. maxAge -1 removes the cookie.
+func setSAMLStateCookie(w http.ResponseWriter, relayState string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     samlStateCookieName,
+		Value:    relayState,
+		Path:     "/api/v1/auth/saml/",
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteNoneMode,
+		MaxAge:   maxAge,
+	})
+}
 
 // handleSAMLProviders returns the list of enabled SAML providers for rendering
 // SSO login buttons. On installs not entitled to saml_sso (Free/Pro, or
@@ -54,7 +75,8 @@ func (s *Server) handleSAMLMetadata(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleSAMLLogin initiates SP-initiated SSO: it builds a signed AuthnRequest,
-// stores RelayState in Valkey, and redirects the browser to the IdP.
+// stores RelayState in Valkey and in a cookie, and redirects the browser to the
+// IdP.
 func (s *Server) handleSAMLLogin(w http.ResponseWriter, r *http.Request) {
 	providerName := chi.URLParam(r, "provider")
 
@@ -68,12 +90,13 @@ func (s *Server) handleSAMLLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	redirectURL, err := s.samlManager.BuildAuthnRedirect(r.Context(), provider)
+	redirectURL, relayState, err := s.samlManager.BuildAuthnRedirect(r.Context(), provider)
 	if err != nil {
 		s.logger.Error("saml authn request failed", "provider", providerName, "error", err)
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to start SAML login")
 		return
 	}
+	setSAMLStateCookie(w, relayState, int(auth.SAMLRelayTTL.Seconds()))
 	http.Redirect(w, r, redirectURL, http.StatusFound)
 }
 
@@ -92,6 +115,20 @@ func (s *Server) handleSAMLACS(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusNotFound, "SAML_PROVIDER_NOT_FOUND", "Provider not found")
 		return
 	}
+
+	// The sign-in must have been started in this browser. Checked before the
+	// RelayState is used up, so a stray request can't break a sign-in that is
+	// under way in the right one.
+	cookie, _ := r.Cookie(samlStateCookieName)
+	_ = r.ParseForm() // a body that can't be read has no RelayState
+	if relayState := r.PostForm.Get("RelayState"); cookie == nil || relayState == "" ||
+		subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(relayState)) != 1 {
+		s.logger.Warn("saml response for a sign-in this browser didn't start", "provider", providerName)
+		respondError(w, r, http.StatusBadRequest, "SAML_INVALID_STATE",
+			"This sign-in was not started in this browser, or it took longer than 10 minutes. Go to the Vectis sign-in page and try again.")
+		return
+	}
+	setSAMLStateCookie(w, "", -1)
 
 	// Validate the assertion: signature, audience, time window, recipient,
 	// InResponseTo, RelayState (CSRF), and single-use replay protection.

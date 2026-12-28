@@ -46,7 +46,7 @@ type SAMLIdentity struct {
 
 const (
 	samlRelayPrefix    = "saml_relay:"
-	samlRelayTTL       = 10 * time.Minute
+	SAMLRelayTTL       = 10 * time.Minute // how long a sign-in may take
 	samlSeenPrefix     = "saml_seen:"
 	samlSeenDefaultTTL = time.Hour // covers any sane assertion validity window
 )
@@ -156,28 +156,29 @@ func (m *SAMLManager) HasProviders() bool {
 
 // BuildAuthnRedirect mints an SP-initiated AuthnRequest (HTTP-Redirect binding),
 // stores the request ID under a fresh RelayState token in Valkey (CSRF +
-// InResponseTo binding), and returns the IdP redirect URL.
-func (m *SAMLManager) BuildAuthnRedirect(ctx context.Context, provider *SAMLProvider) (string, error) {
+// InResponseTo binding), and returns the IdP redirect URL and the RelayState,
+// which the caller ties to the browser.
+func (m *SAMLManager) BuildAuthnRedirect(ctx context.Context, provider *SAMLProvider) (redirect, relayState string, err error) {
 	idpURL := provider.SP.GetSSOBindingLocation(saml.HTTPRedirectBinding)
 	if idpURL == "" {
-		return "", fmt.Errorf("idp has no HTTP-Redirect SSO binding")
+		return "", "", fmt.Errorf("idp has no HTTP-Redirect SSO binding")
 	}
 
 	authReq, err := provider.SP.MakeAuthenticationRequest(idpURL, saml.HTTPRedirectBinding, saml.HTTPPostBinding)
 	if err != nil {
-		return "", fmt.Errorf("make authn request: %w", err)
+		return "", "", fmt.Errorf("make authn request: %w", err)
 	}
 
-	relayState, err := m.createRelayState(ctx, provider.Name, authReq.ID)
+	relayState, err = m.createRelayState(ctx, provider.Name, authReq.ID)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	redirectURL, err := authReq.Redirect(relayState, provider.SP)
 	if err != nil {
-		return "", fmt.Errorf("build redirect: %w", err)
+		return "", "", fmt.Errorf("build redirect: %w", err)
 	}
-	return redirectURL.String(), nil
+	return redirectURL.String(), relayState, nil
 }
 
 // ParseAndVerifyAssertion validates the SAML response on r and returns the
@@ -246,7 +247,7 @@ func (m *SAMLManager) createRelayState(ctx context.Context, provider, requestID 
 		return "", fmt.Errorf("generate relay state: %w", err)
 	}
 	token := hex.EncodeToString(b)
-	cmd := m.vk.B().Set().Key(samlRelayPrefix + token).Value(provider + "|" + requestID).Ex(samlRelayTTL).Build()
+	cmd := m.vk.B().Set().Key(samlRelayPrefix + token).Value(provider + "|" + requestID).Ex(SAMLRelayTTL).Build()
 	if err := m.vk.Do(ctx, cmd).Error(); err != nil {
 		return "", fmt.Errorf("store relay state: %w", err)
 	}
