@@ -25,6 +25,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -38,9 +39,12 @@ import (
 	"github.com/beevik/etree"
 	"github.com/crewjam/saml"
 
+	"github.com/Veltara-Works/vectis/internal/api"
 	"github.com/Veltara-Works/vectis/internal/auth"
 	"github.com/Veltara-Works/vectis/internal/config"
 	"github.com/Veltara-Works/vectis/internal/database"
+	"github.com/Veltara-Works/vectis/internal/repository"
+	"github.com/Veltara-Works/vectis/internal/validonx"
 )
 
 const (
@@ -153,6 +157,20 @@ func (t2 *samlTestIdP) mint(t *testing.T, o mintOpts) string {
 	return out
 }
 
+// samlTestSecrets configures provider "okta" to trust this IdP.
+func samlTestSecrets(t *testing.T, idp *samlTestIdP) config.SAMLSecrets {
+	t.Helper()
+	spKeyPEM, spCertPEM := genRSAKeyCertPEM(t, "test-sp")
+	return config.SAMLSecrets{
+		SPEntityID:    samlTestSPEntityID,
+		SPPrivateKey:  spKeyPEM,
+		SPCertificate: spCertPEM,
+		Providers: map[string]config.SAMLProviderConfig{
+			"okta": {Enabled: true, IDPMetadataXML: idp.metadataXML(t)},
+		},
+	}
+}
+
 // setupSAMLManager builds the production SAMLManager trusting this IdP, backed
 // by a real Valkey connection.
 func setupSAMLManager(t *testing.T, idp *samlTestIdP) (*auth.SAMLManager, *auth.SAMLProvider) {
@@ -168,16 +186,7 @@ func setupSAMLManager(t *testing.T, idp *samlTestIdP) (*auth.SAMLManager, *auth.
 	}
 	t.Cleanup(func() { vk.Close() })
 
-	spKeyPEM, spCertPEM := genRSAKeyCertPEM(t, "test-sp")
-	secrets := config.SAMLSecrets{
-		SPEntityID:    samlTestSPEntityID,
-		SPPrivateKey:  spKeyPEM,
-		SPCertificate: spCertPEM,
-		Providers: map[string]config.SAMLProviderConfig{
-			"okta": {Enabled: true, IDPMetadataXML: idp.metadataXML(t)},
-		},
-	}
-	m, err := auth.NewSAMLManager(context.Background(), vk, secrets, samlTestACSBase)
+	m, err := auth.NewSAMLManager(context.Background(), vk, samlTestSecrets(t, idp), samlTestACSBase)
 	if err != nil {
 		t.Fatalf("NewSAMLManager: %v", err)
 	}
@@ -192,10 +201,21 @@ func setupSAMLManager(t *testing.T, idp *samlTestIdP) (*auth.SAMLManager, *auth.
 // minted assertion must echo as InResponseTo) and the RelayState to POST back.
 func startFlow(t *testing.T, m *auth.SAMLManager, p *auth.SAMLProvider) (requestID, relayState string) {
 	t.Helper()
-	redirect, err := m.BuildAuthnRedirect(context.Background(), p)
+	redirect, relayState, err := m.BuildAuthnRedirect(context.Background(), p)
 	if err != nil {
 		t.Fatalf("BuildAuthnRedirect: %v", err)
 	}
+	requestID, inRedirect := parseAuthnRedirect(t, redirect)
+	if inRedirect != relayState {
+		t.Fatalf("redirect carries RelayState %q, want %q", inRedirect, relayState)
+	}
+	return requestID, relayState
+}
+
+// parseAuthnRedirect reads the request ID and the RelayState from the URL that
+// sends the browser to the IdP.
+func parseAuthnRedirect(t *testing.T, redirect string) (requestID, relayState string) {
+	t.Helper()
 	u, err := url.Parse(redirect)
 	if err != nil {
 		t.Fatalf("parse redirect: %v", err)
@@ -363,6 +383,103 @@ func TestSAMLAssertion_ReplayRejected(t *testing.T) {
 	resp2 := idp.mint(t, mintOpts{now: saml.TimeNow(), requestID: reqID2, audience: samlTestSPEntityID, recipient: samlTestACSURL, email: samlTestEmail, assertionID: fixedID})
 	if _, err := m.ParseAndVerifyAssertion(context.Background(), p, acsRequest(resp2, relay2)); err == nil {
 		t.Fatal("replayed assertion ID should be rejected, got nil error")
+	}
+}
+
+// TestSAMLSignIn_OnlyInTheBrowserThatStartedIt posts the same valid response
+// from three browsers.
+func TestSAMLSignIn_OnlyInTheBrowserThatStartedIt(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	pool := licGatePool(t, ctx, logger)
+	defer pool.Close()
+	vk, err := database.NewValkeyClient(database.ValkeyConfig{
+		Host:     envOr("VECTIS_TEST_VK_HOST", "127.0.0.1"),
+		Port:     envOrInt("VECTIS_TEST_VK_PORT", 6379),
+		Password: envOr("VECTIS_TEST_VK_PASSWORD", "vectis_dev_valkey"),
+	}, logger)
+	if err != nil {
+		t.Fatalf("connect valkey: %v", err)
+	}
+	defer vk.Close()
+
+	email := fmt.Sprintf("saml-%d@example.com", time.Now().UnixNano())
+	admins := repository.NewAdminRepo(pool)
+	admin, err := admins.Create(ctx, repository.AdminCreate{Email: email, PasswordHash: "x", Role: "admin"})
+	if err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	defer admins.Delete(context.Background(), admin.ID)
+
+	idp := newSAMLTestIdP(t)
+	vx := licStubResolve(t, "active", []string{validonx.FeatureSAMLSSO})
+	handler := api.New(pool, vk, api.Config{
+		SessionTTL: 24, CookieSecret: "test-secret-32-chars-minimum-1234",
+		Hostname: "mail.example.com", CallbackBaseURL: samlTestACSBase,
+		VectisSecrets: &config.VectisSecrets{
+			SAML: samlTestSecrets(t, idp),
+			ValidonX: &config.ValidonXSecrets{BaseURL: vx.URL, ServiceKey: "e2e-service-key",
+				TenantID: "e2e-saml-browser-tenant", LicenseKey: "e2e-license-key"},
+		},
+	}, logger).Handler()
+
+	cookieOf := func(resp *http.Response, name string) *http.Cookie {
+		for _, c := range resp.Cookies() {
+			if c.Name == name {
+				return c
+			}
+		}
+		return nil
+	}
+	start := func() (requestID, relayState string, state *http.Cookie) {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, samlTestACSBase+"/api/v1/auth/saml/login/okta", nil))
+		if w.Code != http.StatusFound {
+			t.Fatalf("start sign-in: status %d, want 302 (%s)", w.Code, w.Body)
+		}
+		requestID, relayState = parseAuthnRedirect(t, w.Header().Get("Location"))
+		state = cookieOf(w.Result(), "vectis_saml_state")
+		// SameSite=None: the IdP's page sends the browser back with a POST.
+		if state == nil || state.Value != relayState || state.Path != "/api/v1/auth/saml/" ||
+			!state.HttpOnly || !state.Secure || state.SameSite != http.SameSiteNoneMode {
+			t.Fatalf("state cookie = %v", state)
+		}
+		return requestID, relayState, state
+	}
+
+	requestID, relayState, state := start()
+	_, _, othersState := start()
+	samlResponse := idp.mint(t, mintOpts{now: saml.TimeNow(), requestID: requestID,
+		audience: samlTestSPEntityID, recipient: samlTestACSURL, email: email})
+
+	for _, tt := range []struct {
+		browser string
+		state   *http.Cookie
+		want    int
+	}{
+		{"one that started no sign-in", nil, http.StatusBadRequest},
+		{"one with a sign-in of its own", othersState, http.StatusBadRequest},
+		{"the right one", state, http.StatusFound}, // works although the others tried first
+	} {
+		r := acsRequest(samlResponse, relayState)
+		if tt.state != nil {
+			r.AddCookie(tt.state)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		resp := w.Result()
+		if w.Code != tt.want {
+			t.Fatalf("browser: %s: status %d, want %d (%s)", tt.browser, w.Code, tt.want, w.Body)
+		}
+		session, left := cookieOf(resp, "vectis_session"), cookieOf(resp, "vectis_saml_state")
+		if tt.want == http.StatusFound {
+			if session == nil || left == nil || left.MaxAge >= 0 {
+				t.Errorf("browser: %s: session cookie %v, state cookie %v; want signed in and the state removed", tt.browser, session, left)
+			}
+		} else if session != nil || left != nil || !strings.Contains(w.Body.String(), "SAML_INVALID_STATE") {
+			t.Errorf("browser: %s: got %v, %v, %s; want a refusal that leaves the cookies alone", tt.browser, session, left, w.Body)
+		}
 	}
 }
 

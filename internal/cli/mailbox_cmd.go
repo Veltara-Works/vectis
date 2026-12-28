@@ -84,6 +84,10 @@ func runMailboxAdd(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.ErrOrStderr(), "Error: --password is required")
 		os.Exit(2)
 	}
+	if err := auth.ValidatePasswordStrength(mailboxPassword); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
+		os.Exit(2)
+	}
 
 	localPart, domainNameStr, ok := splitEmailAddress(mailboxEmail)
 	if !ok {

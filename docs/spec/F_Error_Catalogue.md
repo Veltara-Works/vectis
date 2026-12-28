@@ -98,7 +98,7 @@ This is not exhaustive — it covers the critical-path failures that must be han
 |---------|-----------|----------|-------------------|-----------------|
 | Backup: disk full during pg_dump | pg_dump write error | ERROR | Clean up partial dump file; alert | Free disk space; retry `vectis backup create` |
 | Backup: Maildir rsync error | rsync non-zero exit | ERROR | Alert; mark backup as incomplete | Check disk/permissions; retry. Partial backups are retained but marked incomplete |
-| Backup: permission denied on DKIM keys | Read error on /var/vectis/dkim/ | ERROR | Skip DKIM keys; mark backup as partial; warn admin | Fix permissions: `chown -R vectis:vectis /var/vectis/dkim/` |
+| Backup: permission denied on DKIM keys | Read error on /var/vectis/dkim/ | ERROR | Skip DKIM keys; mark backup as partial; warn admin | Restart the API (`docker restart vectis-api`): at start it sets the permissions that Rspamd needs |
 | Restore: corrupt backup archive | tar extraction error (checksum, truncated) | ERROR | Abort restore; no changes made (validation before action) | Obtain a different backup; verify archive integrity with `tar -tzf` |
 | Restore: backup version incompatible | Version metadata in backup doesn't match current schema version | ERROR | Abort restore with version mismatch details | May need to install matching Vectis version first, restore, then upgrade |
 | Restore: DB restore fails | psql / pg_restore returns error | ERROR | Abort; attempt to restart with existing (pre-restore) data | Manual: `psql -U postgres vectis < dump.sql`; check Postgres logs |

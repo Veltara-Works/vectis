@@ -73,19 +73,15 @@ func NewAbuseDetector(vk valkey.Client, cfg AbuseConfig, logger *slog.Logger) *A
 	return &AbuseDetector{vk: vk, logger: logger, cfg: cfg}
 }
 
-// CheckAndRecord validates whether a send should proceed based on current
-// rates, increments the counters by ONE, and returns the check result. Called
-// synchronously in the send handler BEFORE submitting to Postfix, and by the
-// Postfix policy backend (which Postfix already invokes once per recipient).
-func (d *AbuseDetector) CheckAndRecord(ctx context.Context, mailboxID, domainID string) (*AbuseCheckResult, error) {
-	return d.CheckAndRecordN(ctx, mailboxID, domainID, 1)
-}
+// MailboxLimit is the number of recipients per hour above which a mailbox is
+// suspended from sending.
+func (d *AbuseDetector) MailboxLimit() int { return d.cfg.MailboxHourlySuspend }
 
-// CheckAndRecordN is CheckAndRecord but records n recipients in one shot. The
-// API send path passes the message's total recipient count (To+CC+BCC) so the
-// abuse counters meter DELIVERED emails, not messages — otherwise a single API
-// call fanning out to ~1000 recipients counts as 1 against the hourly caps and
-// slips under every abuse threshold (SEND-2). n is clamped to >= 1.
+// CheckAndRecordN validates whether a send to n recipients should proceed based
+// on current rates, adds n to the counters, and returns the check result. The
+// send API calls it before submitting to Postfix, the Postfix policy backend at
+// DATA. Both pass the message's total recipient count (To+CC+BCC), so the abuse
+// counters meter delivered emails, not messages (SEND-2). n is clamped to >= 1.
 func (d *AbuseDetector) CheckAndRecordN(ctx context.Context, mailboxID, domainID string, n int) (*AbuseCheckResult, error) {
 	if n < 1 {
 		n = 1
@@ -94,9 +90,9 @@ func (d *AbuseDetector) CheckAndRecordN(ctx context.Context, mailboxID, domainID
 	hourKey := now.Format("2006010215") // YYYYMMDDHH
 	prevHourKey := now.Add(-1 * time.Hour).Format("2006010215")
 
-	mbKey := fmt.Sprintf("abuse:mailbox:%s:%s", mailboxID, hourKey)
+	mbKey := mailboxHourKey(mailboxID, hourKey)
 	dmKey := fmt.Sprintf("abuse:domain:%s:%s", domainID, hourKey)
-	mbPrevKey := fmt.Sprintf("abuse:mailbox:%s:%s", mailboxID, prevHourKey)
+	mbPrevKey := mailboxHourKey(mailboxID, prevHourKey)
 
 	// Increment counters by n and get current values atomically via pipeline.
 	mbIncrCmd := d.vk.B().Incrby().Key(mbKey).Increment(int64(n)).Build()
@@ -158,7 +154,7 @@ func (d *AbuseDetector) CheckAndRecordN(ctx context.Context, mailboxID, domainID
 // send path — a From: address on an owned domain that matches no provisioned
 // mailbox (e.g. noreply@) has no per-mailbox counter, so without this it
 // bypasses abuse limiting entirely (audit SEND-1). It increments the same
-// domain counter CheckAndRecord uses for mailbox sends (so the domain aggregate
+// domain counter CheckAndRecordN uses for mailbox sends (so the domain aggregate
 // stays consistent) and refuses the individual send once the domain exceeds its
 // hourly cap. Unlike the per-mailbox path it never auto-suspends — a
 // domain-wide suspend would take down every mailbox, which is too broad.
@@ -201,10 +197,25 @@ func (d *AbuseDetector) CheckAndRecordDomainN(ctx context.Context, domainID stri
 	return result, nil
 }
 
+// ResetMailbox forgets what a mailbox sent this hour. Resuming a mailbox that
+// was suspended for its count needs this: the next message would suspend it
+// again.
+func (d *AbuseDetector) ResetMailbox(ctx context.Context, mailboxID string) error {
+	key := mailboxHourKey(mailboxID, time.Now().UTC().Format("2006010215"))
+	if err := d.vk.Do(ctx, d.vk.B().Del().Key(key).Build()).Error(); err != nil {
+		return fmt.Errorf("reset mailbox counter: %w", err)
+	}
+	return nil
+}
+
+func mailboxHourKey(mailboxID, hour string) string {
+	return fmt.Sprintf("abuse:mailbox:%s:%s", mailboxID, hour)
+}
+
 // GetMailboxHourlyCount returns the current hour send count for a mailbox.
 func (d *AbuseDetector) GetMailboxHourlyCount(ctx context.Context, mailboxID string) (int64, error) {
 	hourKey := time.Now().UTC().Format("2006010215")
-	key := fmt.Sprintf("abuse:mailbox:%s:%s", mailboxID, hourKey)
+	key := mailboxHourKey(mailboxID, hourKey)
 	result, err := d.vk.Do(ctx, d.vk.B().Get().Key(key).Build()).ToString()
 	if err != nil {
 		return 0, nil // key doesn't exist = 0 sends

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import SSOPage from './SSO'
@@ -31,6 +31,7 @@ beforeEach(() => {
   mockApi.listSCIMTokens.mockResolvedValue([])
   vi.spyOn(window, 'confirm').mockReturnValue(true)
 })
+afterEach(() => vi.unstubAllGlobals())
 
 describe('SSOPage', () => {
   it('shows the no-identity state when nothing is linked', async () => {
@@ -130,6 +131,30 @@ describe('SSOPage', () => {
     await waitFor(() => expect(screen.getByText('scim_deadbeefcafef00d')).toBeInTheDocument())
     expect(screen.getByText('https://mail.example.com/scim/v2')).toBeInTheDocument()
     expect(mockApi.createSCIMToken).toHaveBeenCalled()
+  })
+
+  it('asks for a code before it generates a SCIM token when TOTP is on', async () => {
+    mockApi.me.mockResolvedValue(profile({ totp_enabled: true }))
+    mockApi.listSCIMTokens.mockResolvedValue([
+      { id: 't1', token_prefix: 'scim_abc', active: true, created_at: '2026-06-23T00:00:00Z' },
+    ])
+    mockApi.createSCIMToken.mockResolvedValue({
+      token: 'scim_deadbeefcafef00d',
+      endpoint_url: 'https://mail.example.com/scim/v2',
+      scim_token: { id: 't2', token_prefix: 'scim_dea', active: true, created_at: '2026-06-23T00:00:00Z' },
+    })
+    const prompt = vi.fn().mockReturnValueOnce(null).mockReturnValue('123456')
+    vi.stubGlobal('prompt', prompt)
+
+    render(<SSOPage />)
+    const user = userEvent.setup()
+    const generate = await screen.findByRole('button', { name: 'Regenerate token' })
+    await user.click(generate)
+    expect(mockApi.createSCIMToken).not.toHaveBeenCalled()
+    await user.click(generate)
+    await screen.findByText('scim_deadbeefcafef00d')
+    expect(mockApi.createSCIMToken).toHaveBeenCalledWith({ totp_code: '123456' })
+    expect(prompt).toHaveBeenCalledWith(expect.stringMatching(/revokes the current active token.*code from your authenticator app/s))
   })
 
   it('lists an existing SCIM token and revokes it', async () => {

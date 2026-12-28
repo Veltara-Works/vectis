@@ -142,8 +142,9 @@ export default function MailboxesPage() {
     setError(''); setSuccess('')
     try {
       if (m.send_suspended) {
-        await api.resumeMailboxSend(m.id)
-        setSuccess(`Sending re-enabled for ${email}`)
+        const { count_reset } = await api.resumeMailboxSend(m.id)
+        if (count_reset) setSuccess(`Sending re-enabled for ${email}`)
+        else setError(`Sending re-enabled for ${email}, but its count for this hour could not be reset. If it reached the limit, its next message before the full hour suspends it again.`)
       } else {
         if (!confirm(`Suspend sending for ${email}? They can still receive mail, but cannot send via any client or the API until resumed.`)) return
         await api.suspendMailboxSend(m.id, 'Suspended by admin')

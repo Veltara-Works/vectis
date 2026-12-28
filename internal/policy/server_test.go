@@ -22,11 +22,12 @@ type fakeBackend struct {
 	suspendReason string
 	suspendErr    error
 
-	rateAllowed bool
-	rateReason  string
-	rateHourly  int64
-	rateErr     error
-	rateCalls   int
+	rateAllowed    bool
+	rateReason     string
+	rateHourly     int64
+	rateErr        error
+	rateCalls      int
+	rateRecipients int
 
 	autoSuspendCalled  bool
 	autoSuspendReason  string
@@ -51,8 +52,9 @@ func (f *fakeBackend) IsMailboxSuspended(_ context.Context, _ string) (bool, str
 	return f.suspended, f.suspendReason, f.suspendErr
 }
 
-func (f *fakeBackend) CheckAndRecord(_ context.Context, _, _ string) (bool, string, int64, error) {
+func (f *fakeBackend) CheckAndRecord(_ context.Context, _, _ string, recipients int) (bool, string, int64, error) {
 	f.rateCalls++
+	f.rateRecipients = recipients
 	return f.rateAllowed, f.rateReason, f.rateHourly, f.rateErr
 }
 
@@ -78,6 +80,7 @@ func TestEvaluate(t *testing.T) {
 		wantPrefix  string // expected action prefix
 		wantSuspend bool   // expect AutoSuspend to have been called
 		wantReject  string // expected OnReject label, "" for none
+		wantCounted int    // recipients added to the mailbox's count
 	}{
 		{
 			name:       "no sasl_username is not governed",
@@ -142,6 +145,29 @@ func TestEvaluate(t *testing.T) {
 			cfg:        Config{RateLimit: true, FailOpen: false}, // strict, but rate errors must not block
 			wantPrefix: "DUNNO",
 		},
+		{
+			name:        "every recipient counts, up to the hourly limit in one message",
+			attrs:       map[string]string{"sasl_username": "alice@example.com", "recipient_count": "500"},
+			backend:     &fakeBackend{resolveFound: true, resolveID: "mb-1", rateAllowed: true},
+			cfg:         Config{RateLimit: true, MaxRecipients: 500},
+			wantPrefix:  "DUNNO",
+			wantCounted: 500,
+		},
+		{
+			name:       "more recipients than the hourly limit: refused, not counted, not suspended",
+			attrs:      map[string]string{"sasl_username": "alice@example.com", "recipient_count": "501"},
+			backend:    &fakeBackend{resolveFound: true, resolveID: "mb-1", rateAllowed: true},
+			cfg:        Config{RateLimit: true, MaxRecipients: 500},
+			wantPrefix: "554 5.5.3 Too many recipients: a mailbox can send to 500 recipients per hour",
+			wantReject: "too_many_recipients",
+		},
+		{
+			name:       "rate limit disabled: no recipient limit either",
+			attrs:      map[string]string{"sasl_username": "alice@example.com", "recipient_count": "501"},
+			backend:    &fakeBackend{resolveFound: true, resolveID: "mb-1"},
+			cfg:        Config{RateLimit: false, MaxRecipients: 500},
+			wantPrefix: "DUNNO",
+		},
 	}
 
 	for _, tt := range tests {
@@ -158,6 +184,9 @@ func TestEvaluate(t *testing.T) {
 			}
 			if rejected != tt.wantReject {
 				t.Errorf("OnReject label = %q, want %q", rejected, tt.wantReject)
+			}
+			if tt.backend.rateRecipients != tt.wantCounted {
+				t.Errorf("counted %d recipients, want %d", tt.backend.rateRecipients, tt.wantCounted)
 			}
 		})
 	}

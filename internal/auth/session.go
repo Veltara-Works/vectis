@@ -146,20 +146,31 @@ func (sm *SessionManager) ValidateSession(ctx context.Context, rawToken string) 
 	return parts[0], parts[1], nil
 }
 
-// DeleteSession removes a session from both Valkey and Postgres.
-// Looks up the token_hash from Postgres to remove the Valkey key.
-func (sm *SessionManager) DeleteSession(ctx context.Context, sessionID string) error {
-	// Look up the token_hash from Postgres so we can remove from Valkey.
-	var tokenHash string
-	err := sm.db.QueryRow(ctx, `SELECT token_hash FROM sessions WHERE id = $1`, sessionID).Scan(&tokenHash)
-	if err == nil && tokenHash != "" {
-		cmd := sm.vk.B().Del().Key(valkeySessionKey(tokenHash)).Build()
-		sm.vk.Do(ctx, cmd)
+// endInValkey deletes the Valkey keys of sessions. Valkey decides whether a
+// session is valid, so callers do this first and keep the Postgres rows when it
+// fails: the session is then still listed, and ending it can be repeated.
+func (sm *SessionManager) endInValkey(ctx context.Context, tokenHashes ...string) error {
+	if len(tokenHashes) == 0 {
+		return nil
 	}
+	keys := make([]string, len(tokenHashes))
+	for i, h := range tokenHashes {
+		keys[i] = valkeySessionKey(h)
+	}
+	if err := sm.vk.Do(ctx, sm.vk.B().Del().Key(keys...).Build()).Error(); err != nil {
+		return fmt.Errorf("delete session from valkey: %w", err)
+	}
+	return nil
+}
 
-	// Remove from Postgres.
-	_, err = sm.db.Exec(ctx, `DELETE FROM sessions WHERE id = $1`, sessionID)
-	if err != nil {
+// DeleteSession ends the session with this raw token. It works without the
+// Postgres row too, which a restored database may lack (see sessionsInValkey).
+func (sm *SessionManager) DeleteSession(ctx context.Context, rawToken string) error {
+	tokenHash := sha256Hash(rawToken)
+	if err := sm.endInValkey(ctx, tokenHash); err != nil {
+		return err
+	}
+	if _, err := sm.db.Exec(ctx, `DELETE FROM sessions WHERE token_hash = $1`, tokenHash); err != nil {
 		return fmt.Errorf("delete session from postgres: %w", err)
 	}
 	return nil
@@ -185,9 +196,8 @@ func (sm *SessionManager) DeleteSessionForAdmin(ctx context.Context, sessionID, 
 		return false, fmt.Errorf("look up session for admin: %w", err)
 	}
 
-	if tokenHash != "" {
-		cmd := sm.vk.B().Del().Key(valkeySessionKey(tokenHash)).Build()
-		sm.vk.Do(ctx, cmd)
+	if err := sm.endInValkey(ctx, tokenHash); err != nil {
+		return false, err
 	}
 
 	ct, err := sm.db.Exec(ctx,
@@ -198,6 +208,31 @@ func (sm *SessionManager) DeleteSessionForAdmin(ctx context.Context, sessionID, 
 	return ct.RowsAffected() > 0, nil
 }
 
+// sessionsInValkey returns the token hashes of an admin's valid sessions.
+// Postgres may not list them all: after a database restore, sessions newer than
+// the backup have no row.
+func (sm *SessionManager) sessionsInValkey(ctx context.Context, adminID string) ([]string, error) {
+	var tokenHashes []string
+	for cursor := uint64(0); ; {
+		page, err := sm.vk.Do(ctx, sm.vk.B().Scan().Cursor(cursor).Match(valkeySessionKey("*")).Count(1000).Build()).AsScanEntry()
+		if err != nil {
+			return nil, fmt.Errorf("list sessions in valkey: %w", err)
+		}
+		for _, key := range page.Elements {
+			value, err := sm.vk.Do(ctx, sm.vk.B().Get().Key(key).Build()).ToString()
+			if err != nil && !valkey.IsValkeyNil(err) { // nil: it has just ended
+				return nil, fmt.Errorf("read session in valkey: %w", err)
+			}
+			if strings.HasSuffix(value, ":"+adminID) {
+				tokenHashes = append(tokenHashes, strings.TrimPrefix(key, valkeySessionKey("")))
+			}
+		}
+		if cursor = page.Cursor; cursor == 0 {
+			return tokenHashes, nil
+		}
+	}
+}
+
 // DeleteAllSessions removes all sessions for an admin.
 func (sm *SessionManager) DeleteAllSessions(ctx context.Context, adminID string) error {
 	// Get all token hashes from Postgres.
@@ -205,25 +240,22 @@ func (sm *SessionManager) DeleteAllSessions(ctx context.Context, adminID string)
 	if err != nil {
 		return fmt.Errorf("query sessions: %w", err)
 	}
-	defer rows.Close()
+	tokenHashes, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read sessions: %w", err)
+	}
+	unlisted, err := sm.sessionsInValkey(ctx, adminID)
+	if err != nil {
+		return err
+	}
+	tokenHashes = append(tokenHashes, unlisted...)
 
-	var tokenHashes []string
-	for rows.Next() {
-		var hash string
-		if err := rows.Scan(&hash); err != nil {
-			return fmt.Errorf("scan token_hash: %w", err)
-		}
-		tokenHashes = append(tokenHashes, hash)
+	if err := sm.endInValkey(ctx, tokenHashes...); err != nil {
+		return err
 	}
 
-	// Delete from Valkey.
-	for _, hash := range tokenHashes {
-		cmd := sm.vk.B().Del().Key(valkeySessionKey(hash)).Build()
-		sm.vk.Do(ctx, cmd)
-	}
-
-	// Delete from Postgres.
-	_, err = sm.db.Exec(ctx, `DELETE FROM sessions WHERE admin_id = $1`, adminID)
+	// Only the sessions ended above: one created in between stays listed.
+	_, err = sm.db.Exec(ctx, `DELETE FROM sessions WHERE token_hash = ANY($1)`, tokenHashes)
 	if err != nil {
 		return fmt.Errorf("delete sessions from postgres: %w", err)
 	}

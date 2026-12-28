@@ -1,6 +1,7 @@
 import { useState, useEffect, FormEvent } from 'react'
 import { api } from '../api/client.ts'
 import { extractError } from '../lib/errors.ts'
+import { promptTotpCode } from '../lib/totp.ts'
 
 interface Admin {
   id: string; email: string; role: string; totp_enabled: boolean;
@@ -65,33 +66,49 @@ function PasswordInput({ value, onChange, placeholder, required, autoFocus }: {
   )
 }
 
+function TotpCodeField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <div className="form-group">
+      <label>Your TOTP code</label>
+      <input type="text" value={value} onChange={e => onChange(e.target.value)}
+        placeholder="6-digit code" required maxLength={6} pattern="[0-9]{6}" inputMode="numeric"
+        autoComplete="one-time-code" />
+      <small className="text-muted">
+        Required because you have TOTP enabled on your own account. A code works only once: if you
+        have just signed in with this one, wait for the next.
+      </small>
+    </div>
+  )
+}
+
 export default function AdminsPage() {
   const [admins, setAdmins] = useState<Admin[]>([])
   const [showAdd, setShowAdd] = useState(false)
-  const [form, setForm] = useState({ email: '', password: '', role: 'admin' })
+  const [form, setForm] = useState({ email: '', password: '', role: 'admin', totp_code: '' })
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [totpURI, setTotpURI] = useState('')
   const [totpCode, setTotpCode] = useState('')
   const [editTarget, setEditTarget] = useState<Admin | null>(null)
-  const [editForm, setEditForm] = useState({ email: '', role: 'admin', password: '', totp_code: '' })
+  const [editForm, setEditForm] = useState({ email: '', role: 'admin', password: '', revoke_api_keys: false, totp_code: '' })
   const [currentAdminTotp, setCurrentAdminTotp] = useState(false)
+  const [currentAdminId, setCurrentAdminId] = useState('')
 
-  const load = () => api.listAdmins().then(d => setAdmins(d || [])).catch(() => setError('Failed to load admins'))
-  useEffect(() => {
-    load()
-    api.me().then(m => setCurrentAdminTotp(m.totp_enabled)).catch(() => {})
-  }, [])
+  const load = () => {
+    api.listAdmins().then(d => setAdmins(d || [])).catch(() => setError('Failed to load admins'))
+    api.me().then(m => { setCurrentAdminTotp(m.totp_enabled); setCurrentAdminId(m.id) }).catch(() => {})
+  }
+  useEffect(() => { load() }, [])
 
   const openEdit = (a: Admin) => {
     setEditTarget(a)
-    setEditForm({ email: a.email, role: a.role, password: '', totp_code: '' })
+    setEditForm({ email: a.email, role: a.role, password: '', revoke_api_keys: false, totp_code: '' })
     setError(''); setSuccess('')
   }
 
   const closeEdit = () => {
     setEditTarget(null)
-    setEditForm({ email: '', role: 'admin', password: '', totp_code: '' })
+    setEditForm({ email: '', role: 'admin', password: '', revoke_api_keys: false, totp_code: '' })
   }
 
   const handleEdit = async (e: FormEvent) => {
@@ -99,27 +116,35 @@ export default function AdminsPage() {
     if (!editTarget) return
     setError(''); setSuccess('')
 
-    const patch: { email?: string; password?: string; role?: string; totp_code?: string } = {}
+    const patch: { email?: string; password?: string; role?: string; revoke_api_keys?: boolean; totp_code?: string } = {}
     if (editForm.email !== editTarget.email) patch.email = editForm.email
     if (editForm.role !== editTarget.role) patch.role = editForm.role
-    if (editForm.password) patch.password = editForm.password
-    if (currentAdminTotp && editForm.totp_code) patch.totp_code = editForm.totp_code
+    if (editForm.password) {
+      patch.password = editForm.password
+      if (editForm.revoke_api_keys) patch.revoke_api_keys = true
+    }
 
     if (Object.keys(patch).length === 0) {
       setError('No changes to save')
       return
     }
+    if (currentAdminTotp && editForm.totp_code) patch.totp_code = editForm.totp_code
 
     try {
-      await api.updateAdmin(editTarget.id, patch)
-      const changedPassword = !!patch.password
-      setSuccess(changedPassword
-        ? `Admin ${editTarget.email} updated (password reset)`
-        : `Admin ${editTarget.email} updated`)
+      const updated = await api.updateAdmin(editTarget.id, patch)
+      let message = `Admin ${editTarget.email} updated`
+      if (patch.password) {
+        message = editTarget.id === currentAdminId
+          ? 'Your password has been changed. You stay signed in here and have been signed out everywhere else.'
+          : `The password of ${editTarget.email} has been changed, and they have been signed out everywhere.`
+      }
+      if (updated.revoked_api_keys !== undefined) message += ` API keys revoked: ${updated.revoked_api_keys}.`
+      setSuccess(message)
       closeEdit()
       load()
     } catch (err: unknown) {
       setError(extractError(err, 'Failed to update admin'))
+      load() // TOTP may have been turned on elsewhere: then ask for a code next time
     }
   }
 
@@ -127,25 +152,29 @@ export default function AdminsPage() {
     e.preventDefault()
     setError(''); setSuccess('')
     try {
-      await api.createAdmin(form.email, form.password, form.role)
-      setForm({ email: '', password: '', role: 'admin' })
+      await api.createAdmin(form.email, form.password, form.role, form.totp_code || undefined)
+      setForm({ email: '', password: '', role: 'admin', totp_code: '' })
       setShowAdd(false)
       setSuccess(`Admin ${form.email} created`)
       load()
     } catch (err: unknown) {
       setError(extractError(err, 'Failed to create admin'))
+      load()
     }
   }
 
   const handleDelete = async (id: string, email: string) => {
-    if (!confirm(`Delete admin ${email}? This cannot be undone.`)) return
+    const question = `Delete admin ${email}? This cannot be undone.`
+    const code = currentAdminTotp ? promptTotpCode(question) : undefined
+    if (currentAdminTotp ? !code : !confirm(question)) return
     setError(''); setSuccess('')
     try {
-      await api.deleteAdmin(id)
+      await api.deleteAdmin(id, code)
       setSuccess(`Admin ${email} deleted`)
       load()
     } catch (err: unknown) {
       setError(extractError(err, 'Failed to delete admin'))
+      load()
     }
   }
 
@@ -242,15 +271,23 @@ export default function AdminsPage() {
                 placeholder="Leave blank to keep current password"
               />
             </div>
-            {currentAdminTotp && (
+            {editForm.password && (
               <div className="form-group">
-                <label>Your TOTP code</label>
-                <input type="text" value={editForm.totp_code}
-                  onChange={e => setEditForm({ ...editForm, totp_code: e.target.value })}
-                  placeholder="6-digit code" required maxLength={6} pattern="[0-9]{6}" inputMode="numeric"
-                  autoComplete="one-time-code" />
-                <small className="text-muted">Required because you have TOTP enabled on your own account.</small>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <input type="checkbox" checked={editForm.revoke_api_keys} style={{ width: 'auto' }}
+                    onChange={e => setEditForm({ ...editForm, revoke_api_keys: e.target.checked })} />
+                  Also revoke all API keys of this admin
+                </label>
+                <small className="text-muted">
+                  {editTarget.id === currentAdminId
+                    ? 'A new password signs you out everywhere except here.'
+                    : 'A new password signs this admin out everywhere.'}
+                  {' '}API keys keep working unless you revoke them.
+                </small>
               </div>
+            )}
+            {currentAdminTotp && (
+              <TotpCodeField value={editForm.totp_code} onChange={v => setEditForm({ ...editForm, totp_code: v })} />
             )}
             <button className="btn" type="submit">Save Changes</button>
             <button type="button" className="btn btn-sm" style={{ marginLeft: '0.5rem' }} onClick={closeEdit}>Cancel</button>
@@ -279,6 +316,9 @@ export default function AdminsPage() {
                 <option value="domain_admin">domain_admin</option>
               </select>
             </div>
+            {currentAdminTotp && (
+              <TotpCodeField value={form.totp_code} onChange={v => setForm({ ...form, totp_code: v })} />
+            )}
             <button className="btn" type="submit">Create Admin</button>
           </form>
         </div>

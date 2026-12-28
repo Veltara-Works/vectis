@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // validHostnameRe matches a simple hostname or FQDN (letters, digits, hyphens,
@@ -180,7 +181,7 @@ func ValidateSecrets(secrets *VectisSecrets) *ValidationResult {
 	// api.admin_password
 	if secrets.API.AdminPassword == "" {
 		r.AddError("api.admin_password", "must not be empty")
-	} else if len(secrets.API.AdminPassword) < 8 {
+	} else if utf8.RuneCountInString(secrets.API.AdminPassword) < 8 {
 		r.AddError("api.admin_password", "must be at least 8 characters")
 	}
 

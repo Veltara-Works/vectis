@@ -150,6 +150,17 @@ func (r *APIKeyRepo) Revoke(ctx context.Context, id string) (bool, error) {
 	return result.RowsAffected() > 0, nil
 }
 
+// RevokeAllForAdmin deactivates every active API key of an admin and returns
+// how many there were.
+func (r *APIKeyRepo) RevokeAllForAdmin(ctx context.Context, adminID string) (int64, error) {
+	result, err := r.db.Exec(ctx,
+		`UPDATE api_keys SET active = false WHERE admin_id = $1 AND active`, adminID)
+	if err != nil {
+		return 0, fmt.Errorf("revoke api keys of admin: %w", err)
+	}
+	return result.RowsAffected(), nil
+}
+
 // Delete permanently removes an API key.
 func (r *APIKeyRepo) Delete(ctx context.Context, id string) (bool, error) {
 	result, err := r.db.Exec(ctx, `DELETE FROM api_keys WHERE id = $1`, id)

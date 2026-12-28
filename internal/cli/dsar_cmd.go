@@ -112,7 +112,7 @@ func runDSARExport(cmd *cobra.Command, args []string) error {
 	defer cancel()
 	defer cleanup()
 
-	f, err := os.Create(dsarOutput)
+	f, err := createPrivate(dsarOutput) // the export is personal data
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: cannot create %s: %s\n", dsarOutput, err)
 		os.Exit(1)

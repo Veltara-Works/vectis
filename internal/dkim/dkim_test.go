@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -84,5 +85,58 @@ func TestDMARCRecord(t *testing.T) {
 	}
 	if !strings.Contains(dmarc, "dmarc@example.com") {
 		t.Errorf("DMARC missing rua: %s", dmarc)
+	}
+}
+
+// rspamd reaches the keys through its group; other accounts on the host stop at
+// the base folder.
+func TestRepairPerms(t *testing.T) {
+	base := t.TempDir()
+	kp, err := GenerateKey(base, "example.com", "sel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An install from before v0.1.6: keys only root can read.
+	os.Chmod(kp.KeyPath, 0600)
+	os.Chmod(filepath.Dir(kp.KeyPath), 0700)
+
+	defer func(gid int) { rspamdGID = gid }(rspamdGID)
+	rspamdGID = os.Getgid()
+
+	check := func(step string, wantBase os.FileMode) {
+		t.Helper()
+		for path, want := range map[string]os.FileMode{
+			base: wantBase, filepath.Dir(kp.KeyPath): 0755, kp.KeyPath: 0644,
+		} {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != want {
+				t.Errorf("%s: %s is %o, want %o", step, path, info.Mode().Perm(), want)
+			}
+		}
+	}
+	for _, step := range []string{"first run", "second run"} {
+		if err := RepairPerms(base); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		check(step, 0750)
+	}
+	if info, _ := os.Stat(base); int(info.Sys().(*syscall.Stat_t).Gid) != rspamdGID {
+		t.Error("the base folder doesn't belong to rspamd's group")
+	}
+
+	// The group can't be set: signing matters more, so the folder stays open.
+	if os.Geteuid() != 0 {
+		rspamdGID = 1
+		if err := RepairPerms(base); err == nil {
+			t.Error("no error although the group couldn't be set")
+		}
+		check("group refused", 0755)
+	}
+
+	if err := RepairPerms(filepath.Join(base, "missing")); err != nil {
+		t.Errorf("missing folder: %v", err)
 	}
 }

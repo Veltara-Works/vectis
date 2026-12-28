@@ -159,7 +159,9 @@ describe('MailboxesPage', () => {
     const suspended = { ...mailbox, send_suspended: true, send_suspended_reason: 'abuse' }
     mockApi.listDomains.mockResolvedValue([domain] as never)
     mockApi.listMailboxes.mockResolvedValue([suspended] as never)
-    mockApi.resumeMailboxSend.mockResolvedValue({ message: 'ok' } as never)
+    mockApi.resumeMailboxSend
+      .mockResolvedValueOnce({ message: 'ok', count_reset: true })
+      .mockResolvedValueOnce({ message: 'ok', count_reset: false })
 
     render(<MailboxesPage />)
     const user = userEvent.setup()
@@ -170,6 +172,10 @@ describe('MailboxesPage', () => {
     await waitFor(() => {
       expect(mockApi.resumeMailboxSend).toHaveBeenCalledWith('mb1')
     })
+    expect(await screen.findByText('Sending re-enabled for admin@test.com')).toBeInTheDocument()
+
+    await user.click(screen.getByText('Resume Sending'))
+    expect(await screen.findByText(/could not be reset/)).toBeInTheDocument()
   })
 
   it('generates password with the Generate button', async () => {

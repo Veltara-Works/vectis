@@ -44,10 +44,11 @@ type Backend interface {
 	// sending, and the operator/auto-suspend reason.
 	IsMailboxSuspended(ctx context.Context, mailboxID string) (suspended bool, reason string, err error)
 
-	// CheckAndRecord increments the outbound rate counters for the mailbox and
-	// reports whether the send is within limits. allowed is false once the
-	// auto-suspend threshold is crossed; reason/hourlyCount describe the breach.
-	CheckAndRecord(ctx context.Context, mailboxID, domainID string) (allowed bool, reason string, hourlyCount int64, err error)
+	// CheckAndRecord adds a message's recipients to the outbound rate counters
+	// for the mailbox and reports whether the send is within limits. allowed is
+	// false once the auto-suspend threshold is crossed; reason/hourlyCount
+	// describe the breach.
+	CheckAndRecord(ctx context.Context, mailboxID, domainID string, recipients int) (allowed bool, reason string, hourlyCount int64, err error)
 
 	// AutoSuspend records the abuse event and sets send_suspended. Best-effort:
 	// the implementation logs its own errors and never returns one (a failed
@@ -99,6 +100,10 @@ type Config struct {
 	// RateLimit mirrors the abuse rate-limit / auto-suspend on the submission
 	// path. When false, only the explicit send-suspend flag is enforced.
 	RateLimit bool
+	// MaxRecipients is the mailbox's hourly limit. With RateLimit, a message to
+	// more recipients is refused without suspending the mailbox: it could never
+	// be sent. 0 = no such check.
+	MaxRecipients int
 	// FailOpen controls behaviour when a backend lookup errors: true returns
 	// DUNNO (continue, do not block legitimate mail); false returns a 451
 	// tempfail so the client retries. Rate-check errors always fail open,
@@ -107,8 +112,8 @@ type Config struct {
 	// Timeout bounds each backend evaluation. Defaults to 5s.
 	Timeout time.Duration
 	// OnReject, when set, is called once per rejected or deferred message with
-	// the reason label ("suspended", "sender_mismatch", "rate_limit" or
-	// "warmup_limit"). Used for metrics; optional.
+	// the reason label ("suspended", "sender_mismatch", "too_many_recipients",
+	// "rate_limit" or "warmup_limit"). Used for metrics; optional.
 	OnReject func(reason string)
 	// SenderCheck is what happens when a login sends as an address that isn't
 	// its own: SenderCheckReport or SenderCheckEnforce. Anything else is off.
@@ -386,6 +391,12 @@ func (s *Server) evaluate(ctx context.Context, attrs map[string]string) string {
 		return rejectAction("Sender address rejected: not owned by the login used. If it is your address, ask your administrator to add it as an alias of your mailbox")
 	}
 
+	recipients, _ := strconv.Atoi(attrs["recipient_count"])
+	if s.cfg.RateLimit && s.cfg.MaxRecipients > 0 && recipients > s.cfg.MaxRecipients {
+		s.onReject("too_many_recipients")
+		return fmt.Sprintf("554 5.5.3 Too many recipients: a mailbox can send to %d recipients per hour. Send to fewer at a time", s.cfg.MaxRecipients)
+	}
+
 	// The warmup limit comes before the rate check, so a message deferred for
 	// warmup isn't charged to the mailbox's hourly rate: a client retrying
 	// after each 452 could otherwise get the mailbox auto-suspended.
@@ -395,7 +406,7 @@ func (s *Server) evaluate(ctx context.Context, attrs map[string]string) string {
 	}
 
 	if s.cfg.RateLimit {
-		allowed, rlReason, hourly, err := s.backend.CheckAndRecord(ctx, mailboxID, domainID)
+		allowed, rlReason, hourly, err := s.backend.CheckAndRecord(ctx, mailboxID, domainID, recipients)
 		if err != nil {
 			// Mirror the HTTP send path: never block legitimate mail on a
 			// rate-counter (Valkey) error.

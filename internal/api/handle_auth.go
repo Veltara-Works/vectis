@@ -74,6 +74,14 @@ const (
 	totpAcctRateWindow  = 15 * time.Minute
 )
 
+// totpInvalidMsg covers a wrong and an already used code alike.
+const totpInvalidMsg = "This code is wrong or was already used. Wait for the next code in your authenticator app and try again."
+
+// totpActionLimitKey counts wrong codes for steps an admin takes while signed
+// in. Kept apart from the login count: reaching this limit must not keep the
+// admin from signing in.
+func totpActionLimitKey(adminID string) string { return "ratelimit:totp:" + adminID }
+
 // loginEmailKey derives a stable, privacy-preserving Valkey key fragment for a
 // submitted login email: lowercased and trimmed so case/whitespace variants
 // share one bucket (an attacker can't multiply their budget with casing games),
@@ -91,7 +99,7 @@ func loginEmailKey(email string) string {
 func (s *Server) rateLimitOK(w http.ResponseWriter, r *http.Request, key string, limit int, window time.Duration, errCode string) bool {
 	res, err := ratelimit.Allow(r.Context(), s.vk, key, limit, window)
 	if err != nil {
-		s.logger.Warn("login rate-limit check failed; allowing (fail-open)", "key", key, "error", err)
+		s.logger.Warn("rate-limit check failed; allowing (fail-open)", "key", key, "error", err)
 		return true
 	}
 	if !res.Allowed {
@@ -224,7 +232,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	// If TOTP is enabled, return a temporary session token and require step 2.
 	if admin.TOTPEnabled && admin.TOTPSecret != nil {
-		totpSession, err := s.createTOTPSession(r.Context(), admin.ID)
+		totpSession, err := s.createTOTPSession(r.Context(), admin)
 		if err != nil {
 			s.logger.Error("create TOTP session failed", "error", err)
 			respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create TOTP session")
@@ -243,8 +251,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 // completeTOTPLogin handles the second step of the login flow when TOTP is required.
 func (s *Server) completeTOTPLogin(w http.ResponseWriter, r *http.Request, totpSession, totpCode string) {
-	// Retrieve admin ID from TOTP session in Valkey.
-	adminID, err := s.getTOTPSession(r.Context(), totpSession)
+	pending, err := s.getTOTPSession(r.Context(), totpSession)
 	if err != nil {
 		respondError(w, r, http.StatusUnauthorized, "TOTP_SESSION_INVALID", "TOTP session expired or invalid")
 		return
@@ -253,9 +260,14 @@ func (s *Server) completeTOTPLogin(w http.ResponseWriter, r *http.Request, totpS
 	// Delete the TOTP session immediately (single-use).
 	s.deleteTOTPSession(r.Context(), totpSession)
 
+	adminID, _, _ := strings.Cut(pending, ":")
 	admin, err := s.admins.GetByID(r.Context(), adminID)
 	if err != nil || admin == nil {
-		respondError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Invalid credentials")
+		respondError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Invalid email or password")
+		return
+	}
+	if pending != totpSessionValue(admin) { // the password was changed in between
+		respondError(w, r, http.StatusUnauthorized, "TOTP_SESSION_INVALID", "TOTP session expired or invalid")
 		return
 	}
 
@@ -264,47 +276,70 @@ func (s *Server) completeTOTPLogin(w http.ResponseWriter, r *http.Request, totpS
 		return
 	}
 
-	// Per-account bound on TOTP code attempts, keyed by admin ID. The per-IP
-	// login limit already caps codes guessed from one address; this stops a
-	// distributed attacker (who holds the password) from grinding the 6-digit
-	// code space within the validation skew window across many IPs.
-	if !s.rateLimitOK(w, r, "ratelimit:login:totp:"+admin.ID, totpAcctRateLimit, totpAcctRateWindow, "RATE_LIMITED") {
-		return
-	}
-
-	// Validate the TOTP code.
-	valid, err := s.totpManager.ValidateCodeWithSkew(*admin.TOTPSecret, totpCode)
-	if err != nil || !valid {
-		ip := clientIP(r)
-		s.audit.Log(r.Context(), &admin.ID, "auth.login", "admin", &admin.ID,
-			map[string]any{"success": false, "ip": ip, "totp_used": true, "totp_failed": true}, &ip)
-		respondError(w, r, http.StatusUnauthorized, "TOTP_INVALID", "Invalid TOTP code")
-		return
-	}
-
-	// Guard against replay within the validation skew window. A TOTP code stays
-	// valid for period*(2*skew+1) = 90s, long enough for a code sniffed off the
-	// wire (or read from a logged request) to be re-presented even under the
-	// per-account rate limit above. Claim the code single-use; reject any second
-	// presentation. Fails closed on a Valkey error (matching the SAML
-	// assertion-replay guard) — the TOTP session GET above already proves Valkey
-	// is reachable, so an error here is anomalous and must not silently disable
-	// replay protection.
-	fresh, err := s.claimTOTPCode(r.Context(), admin.ID, totpCode)
-	if err != nil {
-		s.logger.Error("TOTP replay-cache check failed; rejecting (fail-closed)", "error", err)
-		respondError(w, r, http.StatusUnauthorized, "TOTP_INVALID", "Invalid TOTP code")
-		return
-	}
-	if !fresh {
-		ip := clientIP(r)
-		s.audit.Log(r.Context(), &admin.ID, "auth.login", "admin", &admin.ID,
-			map[string]any{"success": false, "ip": ip, "totp_used": true, "totp_replay": true}, &ip)
-		respondError(w, r, http.StatusUnauthorized, "TOTP_INVALID", "Invalid TOTP code")
+	// Per-account bound, keyed by admin ID. The per-IP login limit already caps
+	// codes guessed from one address; this stops a distributed attacker (who
+	// holds the password) from grinding the 6-digit code space within the
+	// validation skew window across many IPs.
+	if !s.acceptTOTPCode(w, r, admin, totpCode, "ratelimit:login:totp:"+admin.ID, "auth.login") {
 		return
 	}
 
 	s.completeLogin(w, r, admin, true)
+}
+
+// acceptTOTPCode checks a TOTP code for every step that asks for one: signing
+// in, the steps in requireTOTPIfEnabled, turning TOTP off. limitKey allows
+// totpAcctRateLimit wrong codes per window, and a code works once, whichever step
+// it was used for. When it returns false, the response has been written and a
+// wrong code is in the audit log under auditAction.
+func (s *Server) acceptTOTPCode(w http.ResponseWriter, r *http.Request, admin *repository.Admin, code, limitKey, auditAction string) bool {
+	if !s.rateLimitOK(w, r, limitKey, totpAcctRateLimit, totpAcctRateWindow, "RATE_LIMITED") {
+		return false
+	}
+
+	// The validator ignores spaces around a code, so the used-code cache must
+	// too: "123456 " is the same code as "123456".
+	code = strings.TrimSpace(code)
+	failure := ""
+	if valid, err := s.totpManager.ValidateCodeWithSkew(*admin.TOTPSecret, code); err != nil || !valid {
+		failure = "totp_failed"
+	} else {
+		// Guard against replay within the validation skew window. A TOTP code
+		// stays valid for period*(2*skew+1) = 90s, long enough for a code sniffed
+		// off the wire (or read from a logged request) to be re-presented even
+		// under the rate limit above. Fails closed on a Valkey error (matching
+		// the SAML assertion-replay guard).
+		fresh, err := s.claimTOTPCode(r.Context(), admin.ID, code)
+		if err != nil {
+			s.logger.Error("TOTP replay-cache check failed; rejecting (fail-closed)", "error", err)
+			respondError(w, r, http.StatusUnauthorized, "TOTP_INVALID", totpInvalidMsg)
+			return false
+		}
+		if !fresh {
+			failure = "totp_replay"
+		}
+	}
+	if failure != "" {
+		ip := clientIP(r)
+		s.audit.Log(r.Context(), &admin.ID, auditAction, "admin", &admin.ID,
+			map[string]any{"success": false, "ip": ip, "totp_used": true, failure: true}, &ip)
+		respondError(w, r, http.StatusUnauthorized, "TOTP_INVALID", totpInvalidMsg)
+		return false
+	}
+
+	if err := ratelimit.Reset(r.Context(), s.vk, limitKey); err != nil {
+		s.logger.Warn("reset TOTP attempt count failed", "error", err)
+	}
+	return true
+}
+
+// endLateSignIns runs after a new password has been saved. Sessions are ended
+// before that, so that nothing changes if it fails; this catches a sign-in with
+// the old password that finished in between (see also completeLogin).
+func (s *Server) endLateSignIns(ctx context.Context, adminID string) {
+	if err := s.sessions.DeleteAllSessions(ctx, adminID); err != nil {
+		s.logger.Error("end sessions after password change failed", "error", err, "admin_id", adminID)
+	}
 }
 
 // completeLogin creates a session, sets the cookie, and logs the audit event.
@@ -314,6 +349,16 @@ func (s *Server) completeLogin(w http.ResponseWriter, r *http.Request, admin *re
 	if err != nil {
 		s.logger.Error("create session failed", "error", err)
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create session")
+		return
+	}
+
+	// A new password ends all sessions, but not one created just after that by a
+	// sign-in that had already checked the old password.
+	if now, err := s.admins.GetByID(r.Context(), admin.ID); err != nil || now == nil || now.PasswordHash != admin.PasswordHash {
+		if err := s.sessions.DeleteSession(r.Context(), token); err != nil {
+			s.logger.Error("end session of a sign-in with an old password failed", "error", err, "admin_id", admin.ID)
+		}
+		respondError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Invalid email or password")
 		return
 	}
 
@@ -469,9 +514,7 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Verify current TOTP code before disabling.
-	valid, err := s.totpManager.ValidateCodeWithSkew(*admin.TOTPSecret, req.Code)
-	if err != nil || !valid {
-		respondError(w, r, http.StatusUnauthorized, "TOTP_INVALID", "Invalid TOTP code")
+	if !s.acceptTOTPCode(w, r, admin, req.Code, totpActionLimitKey(adminID), "auth.totp.check") {
 		return
 	}
 
@@ -487,9 +530,6 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to disable TOTP")
 		return
 	}
-
-	// Clear the empty string to NULL in DB for clean state.
-	s.db.Exec(r.Context(), `UPDATE admins SET totp_secret = NULL WHERE id = $1`, adminID)
 
 	s.audit.Log(r.Context(), &adminID, "auth.totp.disable", "admin", &adminID, nil, nil)
 
@@ -518,9 +558,14 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	sessionID := getSessionID(r.Context())
-	if err := s.sessions.DeleteSession(r.Context(), sessionID); err != nil {
-		s.logger.Error("logout failed", "error", err)
+	if getSessionID(r.Context()) != "" { // an API key has no session to end
+		rawToken, err := s.sessions.VerifyAndExtractToken(extractSignedToken(r))
+		if err == nil {
+			err = s.sessions.DeleteSession(r.Context(), rawToken)
+		}
+		if err != nil {
+			s.logger.Error("logout failed", "error", err)
+		}
 	}
 
 	clearSessionCookie(w)
@@ -569,17 +614,23 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	respond(w, r, http.StatusOK, map[string]string{"message": "Session invalidated"})
 }
 
-// createTOTPSession stores a temporary token in Valkey that maps to an admin ID.
+// totpSessionValue names the admin and the password they signed in with, so a
+// sign-in waiting for its TOTP code ends when the password changes.
+func totpSessionValue(admin *repository.Admin) string {
+	return admin.ID + ":" + sha256sum(admin.PasswordHash)
+}
+
+// createTOTPSession stores a temporary token in Valkey that maps to an admin.
 // This is used for the two-step login flow: password verified, TOTP pending.
 // TTL is 5 minutes — if the user doesn't provide a TOTP code in time, they must re-authenticate.
-func (s *Server) createTOTPSession(ctx context.Context, adminID string) (string, error) {
+func (s *Server) createTOTPSession(ctx context.Context, admin *repository.Admin) (string, error) {
 	tokenBytes := make([]byte, 32)
 	if _, err := rand.Read(tokenBytes); err != nil {
 		return "", fmt.Errorf("generate TOTP session token: %w", err)
 	}
 	token := hex.EncodeToString(tokenBytes)
 
-	cmd := s.vk.B().Set().Key("totp_session:" + token).Value(adminID).Ex(5 * time.Minute).Build()
+	cmd := s.vk.B().Set().Key("totp_session:" + token).Value(totpSessionValue(admin)).Ex(5 * time.Minute).Build()
 	if err := s.vk.Do(ctx, cmd).Error(); err != nil {
 		return "", fmt.Errorf("store TOTP session: %w", err)
 	}
@@ -610,7 +661,7 @@ func (s *Server) claimTOTPCode(ctx context.Context, adminID, code string) (bool,
 	return true, nil
 }
 
-// getTOTPSession retrieves the admin ID for a TOTP session token from Valkey.
+// getTOTPSession retrieves the totpSessionValue of a TOTP session token.
 func (s *Server) getTOTPSession(ctx context.Context, token string) (string, error) {
 	cmd := s.vk.B().Get().Key("totp_session:" + token).Build()
 	result, err := s.vk.Do(ctx, cmd).ToString()

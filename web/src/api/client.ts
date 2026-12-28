@@ -235,7 +235,7 @@ export const api = {
       last_used_at?: string;
       created_at: string;
     }>>('GET', '/scim-tokens'),
-  createSCIMToken: (body: { expires_in_days?: number } = {}) =>
+  createSCIMToken: (body: { expires_in_days?: number; totp_code?: string } = {}) =>
     request<{
       token: string;
       endpoint_url: string;
@@ -314,7 +314,7 @@ export const api = {
   suspendMailboxSend: (id: string, reason?: string) =>
     request<{ message: string }>('POST', `/abuse/mailboxes/${id}/suspend`, { reason: reason || '' }),
   resumeMailboxSend: (id: string) =>
-    request<{ message: string }>('POST', `/abuse/mailboxes/${id}/unsuspend`, {}),
+    request<{ message: string; count_reset: boolean }>('POST', `/abuse/mailboxes/${id}/unsuspend`, {}),
 
   // Aliases
   listAliases: (domainId: string) =>
@@ -339,12 +339,13 @@ export const api = {
       id: string; email: string; role: string; totp_enabled: boolean;
       created_at: string; last_login_at?: string
     }>>('GET', '/admins'),
-  createAdmin: (email: string, password: string, role?: string) =>
-    request<{ id: string; email: string; role: string }>('POST', '/admins', { email, password, role }),
-  updateAdmin: (id: string, patch: { email?: string; password?: string; role?: string; domain_ids?: string[]; totp_code?: string }) =>
-    request<{ id: string; email: string; role: string; totp_enabled: boolean; created_at: string; last_login_at?: string }>('PATCH', `/admins/${id}`, patch),
-  deleteAdmin: (id: string) =>
-    request<void>('DELETE', `/admins/${id}`, undefined, { 'X-Confirm-Delete': 'true' }),
+  // totp_code: your own current code, needed if you have TOTP enabled.
+  createAdmin: (email: string, password: string, role?: string, totp_code?: string) =>
+    request<{ id: string; email: string; role: string }>('POST', '/admins', { email, password, role, totp_code }),
+  updateAdmin: (id: string, patch: { email?: string; password?: string; role?: string; domain_ids?: string[]; revoke_api_keys?: boolean; totp_code?: string }) =>
+    request<{ id: string; email: string; role: string; totp_enabled: boolean; created_at: string; last_login_at?: string; revoked_api_keys?: number }>('PATCH', `/admins/${id}`, patch),
+  deleteAdmin: (id: string, totp_code?: string) =>
+    request<void>('DELETE', `/admins/${id}`, totp_code ? { totp_code } : undefined, { 'X-Confirm-Delete': 'true' }),
 
   // Audit log
   listAudit: (params?: { action?: string; resource_type?: string; admin_id?: string; cursor?: string; limit?: number }) => {

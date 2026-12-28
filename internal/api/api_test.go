@@ -70,6 +70,10 @@ func setupTestEnv(t *testing.T) *testEnv {
 	if err := database.RunMigrations(dbCfg.DSN(), logger); err != nil {
 		t.Fatalf("run migrations: %v", err)
 	}
+	// A killed test run leaves the trigger of meanwhile behind.
+	if _, err := pool.Exec(ctx, dropMeanwhile); err != nil {
+		t.Fatalf("drop left-over trigger: %v", err)
+	}
 
 	vk, err := database.NewValkeyClient(database.ValkeyConfig{
 		Host:     envOr("VECTIS_TEST_VK_HOST", "127.0.0.1"),
@@ -482,6 +486,12 @@ func TestMailboxCRUD(t *testing.T) {
 	resp = env.doRequest(t, "PATCH", "/api/v1/mailboxes/"+mboxID, `{"quota_mb":4096}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("update mailbox: expected 200, got %d", resp.StatusCode)
+	}
+	for password, want := range map[string]int{"short": 400, "": 400, "Pass5678!": 200} {
+		resp = env.doRequest(t, "PATCH", "/api/v1/mailboxes/"+mboxID, fmt.Sprintf(`{"password":%q}`, password))
+		if errObj, _ := parseBody(t, resp)["error"].(map[string]any); resp.StatusCode != want || (want == 400 && errObj["code"] != "WEAK_PASSWORD") {
+			t.Errorf("set mailbox password %q: got %d %v, want %d", password, resp.StatusCode, errObj["code"], want)
+		}
 	}
 
 	// Duplicate

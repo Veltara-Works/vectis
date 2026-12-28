@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -47,6 +48,15 @@ func TestCLIDBHost(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
 		if got := cliDBHost("postgres"); got != "postgres" {
 			t.Errorf("got %q", got)
+		}
+	})
+	t.Run("another service: its own container is asked", func(t *testing.T) {
+		called := stubDockerInspect(t, "172.22.0.3 \n", "", "0")
+		if got := cliServiceHost("valkey", "valkey"); got != "172.22.0.3" {
+			t.Errorf("got %q", got)
+		}
+		if args, _ := os.ReadFile(called); !strings.HasSuffix(strings.TrimSpace(string(args)), " vectis-valkey") {
+			t.Errorf("docker was asked for %q", args)
 		}
 	})
 	t.Run("custom database host: left alone, docker not asked", func(t *testing.T) {

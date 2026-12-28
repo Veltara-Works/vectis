@@ -124,6 +124,14 @@ func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// End all existing sessions (force re-login). Before the link is used, so
+	// that it still works if this fails.
+	if err := s.sessions.DeleteAllSessions(r.Context(), found.AdminID); err != nil {
+		s.logger.Error("end sessions for password reset failed", "error", err, "admin_id", found.AdminID)
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to update password")
+		return
+	}
+
 	// Use the token and save the password in one transaction: the link is
 	// consumed only if the password is saved, and works exactly once even if
 	// submitted twice at the same moment.
@@ -137,9 +145,7 @@ func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusBadRequest, "INVALID_TOKEN", invalidResetLinkMsg)
 		return
 	}
-
-	// Invalidate all existing sessions (force re-login).
-	s.sessions.DeleteAllSessions(r.Context(), token.AdminID)
+	s.endLateSignIns(r.Context(), token.AdminID)
 
 	// Audit log.
 	ip := clientIP(r)

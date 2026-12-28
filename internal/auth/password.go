@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -125,10 +126,11 @@ func VerifyDummyPassword(password string) {
 // ValidatePasswordStrength checks that a password meets minimum complexity requirements.
 // Returns nil if valid, or an error describing the issue.
 func ValidatePasswordStrength(password string) error {
-	if len(password) < 8 {
+	n := utf8.RuneCountInString(password)
+	if n < 8 {
 		return fmt.Errorf("password must be at least 8 characters long")
 	}
-	if len(password) > 128 {
+	if n > 128 {
 		return fmt.Errorf("password must be at most 128 characters long")
 	}
 	return nil

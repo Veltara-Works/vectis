@@ -225,6 +225,12 @@ func TestAdminDelete_Guards(t *testing.T) {
 		t.Errorf("error code = %v, want CONFIRMATION_REQUIRED", code)
 	}
 
+	// The body may be left out, but not be broken.
+	resp = env.doRequestWithHeader(t, "DELETE", "/api/v1/admins/"+id, "{", "X-Confirm-Delete", "true")
+	if status, code := statusAndCode(t, resp); status != http.StatusBadRequest || code != "INVALID_JSON" {
+		t.Errorf("delete with a broken body: %d %s, want 400 INVALID_JSON", status, code)
+	}
+
 	// Cannot delete yourself (acting super_admin's own id).
 	resp = env.doRequestWithHeader(t, "DELETE", "/api/v1/admins/"+env.adminID, "", "X-Confirm-Delete", "true")
 	if resp.StatusCode != http.StatusBadRequest {

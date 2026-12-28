@@ -52,6 +52,25 @@ func uniqueSuffix() string {
 	return fmt.Sprintf("%d-%d", time.Now().UnixNano(), os.Getpid())
 }
 
+// Without a secret, TOTP can be set up again.
+func TestAdmin_Update_EmptyTOTPSecretRemovesIt(t *testing.T) {
+	ctx := context.Background()
+	repo := repository.NewAdminRepo(testPool)
+	admin, err := repo.Create(ctx, repository.AdminCreate{Email: "totp-" + uniqueSuffix() + "@repo-test.com", PasswordHash: "x"})
+	if err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	defer repo.Delete(ctx, admin.ID)
+
+	secret, on := "encrypted", true
+	if a, err := repo.Update(ctx, admin.ID, repository.AdminUpdate{TOTPSecret: &secret, TOTPEnabled: &on}); err != nil || a.TOTPSecret == nil || *a.TOTPSecret != secret || !a.TOTPEnabled {
+		t.Fatalf("turn TOTP on: %+v, %v", a, err)
+	}
+	if a, err := repo.Update(ctx, admin.ID, repository.AdminUpdate{TOTPSecret: new(string), TOTPEnabled: new(bool)}); err != nil || a.TOTPSecret != nil || a.TOTPEnabled {
+		t.Errorf("turn TOTP off: %+v, %v; want no secret and off", a, err)
+	}
+}
+
 func TestAPIKey_CRUD(t *testing.T) {
 	ctx := context.Background()
 	repo := repository.NewAPIKeyRepo(testPool)

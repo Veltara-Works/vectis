@@ -21,7 +21,8 @@ import (
 // a specific token without minting a replacement.
 
 type createSCIMTokenRequest struct {
-	ExpiresInDays *int `json:"expires_in_days,omitempty"` // 0 or omit = never
+	ExpiresInDays *int   `json:"expires_in_days,omitempty"` // 0 or omit = never
+	TOTPCode      string `json:"totp_code,omitempty"`       // see requireTOTPIfEnabled
 }
 
 type createSCIMTokenResponse struct {
@@ -58,6 +59,10 @@ func (s *Server) handleCreateSCIMToken(w http.ResponseWriter, r *http.Request) {
 	if req.ExpiresInDays != nil && *req.ExpiresInDays > 0 {
 		t := time.Now().UTC().AddDate(0, 0, *req.ExpiresInDays)
 		expiresAt = &t
+	}
+
+	if !s.requireTOTPIfEnabled(w, r, req.TOTPCode) {
+		return
 	}
 
 	// Single-active-token (Phase 1): minting a new token rotates out any

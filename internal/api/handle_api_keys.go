@@ -15,6 +15,7 @@ type createAPIKeyRequest struct {
 	ScopedDomainIDs []string `json:"scoped_domain_ids,omitempty"`
 	RateLimit       *int     `json:"rate_limit,omitempty"`      // requests per minute; default 60
 	ExpiresInDays   *int     `json:"expires_in_days,omitempty"` // 0 or omit = never
+	TOTPCode        string   `json:"totp_code,omitempty"`       // see requireTOTPIfEnabled
 }
 
 type createAPIKeyResponse struct {
@@ -104,6 +105,10 @@ func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+
+	if !s.requireTOTPIfEnabled(w, r, req.TOTPCode) {
+		return
 	}
 
 	rawKey, keyHash, keyPrefix, err := auth.GenerateAPIKey()

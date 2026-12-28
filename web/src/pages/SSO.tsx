@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { api } from '../api/client.ts'
 import { extractError } from '../lib/errors.ts'
+import { promptTotpCode } from '../lib/totp.ts'
 
 // Single Sign-On settings. Two concerns live here:
 //
@@ -43,16 +44,21 @@ export default function SSOPage() {
   const scimEntitled = (me?.features ?? []).includes('scim')
 
   const handleGenerateSCIM = async () => {
-    if (scimTokens.some(t => t.active) &&
-        !confirm('Generate a new SCIM token? This revokes the current active token — your IdP will stop provisioning until you paste the new one in.')) return
+    const replaces = scimTokens.some(t => t.active)
+    const question = replaces
+      ? 'Generate a new SCIM token? This revokes the current active token — your IdP will stop provisioning until you paste the new one in.'
+      : 'Generate a SCIM token?'
+    const code = me?.totp_enabled ? promptTotpCode(question) : undefined
+    if (me?.totp_enabled ? !code : replaces && !confirm(question)) return
     setError(''); setSuccess(''); setNewScim(null)
     try {
-      const r = await api.createSCIMToken()
+      const r = await api.createSCIMToken(code ? { totp_code: code } : {})
       setNewScim({ token: r.token, url: r.endpoint_url })
       setSuccess('SCIM token generated. Copy it now — it is shown only once.')
       loadScim()
     } catch (err: unknown) {
       setError(extractError(err, 'Failed to generate SCIM token'))
+      load() // TOTP may have been turned on elsewhere: then ask for a code next time
     }
   }
 
