@@ -65,6 +65,7 @@ func TestCheckSystemMail(t *testing.T) {
 		spf        []string
 		dmarc      map[string]string // name (without _dmarc.) → record
 		signed     []string          // hosted domains with a published DKIM key
+		unpublished string           // ... except this one
 		stale      bool              // DNS has a different key
 		addrs      []string          // default one public IPv4
 		mx         map[string][]string
@@ -85,7 +86,15 @@ func TestCheckSystemMail(t *testing.T) {
 			dmarc: map[string]string{"example.com": strictReject}, wantStatus: "pass"},
 		{name: "hosted sibling does not sign", signed: []string{"shop.example.com", "ample.com"},
 			dmarc: map[string]string{"example.com": "v=DMARC1; p=quarantine"}, wantStatus: "fail", wantRecord: true},
-		{name: "three-label parent is not certain", hostname: "mail.example.com.au", signed: []string{"example.com.au"},
+		{name: "three-label parent signs", hostname: "mail.example.com.au", signed: []string{"example.com.au"},
+			dmarc: map[string]string{"example.com.au": "v=DMARC1; p=reject"}, wantStatus: "pass", wantDetail: "DKIM"},
+		{name: "hosted subdomain signs, its parent isn't hosted", hostname: "mx.eu.example.com", signed: []string{"eu.example.com"},
+			dmarc: map[string]string{"example.com": "v=DMARC1; p=reject"}, wantStatus: "pass", wantDetail: "DKIM"},
+		{name: "closest domain not published, registered one signs too", hostname: "mx.eu.example.com",
+			signed: []string{"eu.example.com", "example.com"}, unpublished: "eu.example.com",
+			dmarc: map[string]string{"example.com": "v=DMARC1; p=reject"}, wantStatus: "pass", wantDetail: "DKIM"},
+		{name: "closest domain not published, a three-label parent is not certain", hostname: "mx.eu.example.com.au",
+			signed: []string{"eu.example.com.au", "example.com.au"}, unpublished: "eu.example.com.au",
 			dmarc: map[string]string{"example.com.au": "v=DMARC1; p=reject"}, wantStatus: "warn", wantRecord: true, wantDetail: "may be"},
 		{name: "no DMARC, no SPF", wantStatus: "warn", wantRecord: true},
 		{name: "sp overrides p for the hostname",
@@ -147,7 +156,7 @@ func TestCheckSystemMail(t *testing.T) {
 				if tt.stale {
 					rec = "v=DKIM1; k=rsa; p=T0xE"
 				}
-				if !dns.down["s1._domainkey."+d] {
+				if !dns.down["s1._domainkey."+d] && d != tt.unpublished {
 					dns.txt["s1._domainkey."+d] = []string{rec}
 				}
 			}
