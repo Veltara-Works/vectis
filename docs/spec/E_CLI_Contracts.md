@@ -427,10 +427,10 @@ Backup saved: /var/vectis/backups/vectis-20260328-120000.tar.gz (2.4 GB)
 | Property | Value |
 |----------|-------|
 | **Input** | Path to backup archive (required). `--confirm` flag required (destructive operation) |
-| **Output** | Restore progress; service restart notification |
-| **Side effects** | Stops all services, replaces all data, restarts services |
-| **Exit code 0** | Restore complete, all services healthy |
-| **Exit code 1** | Restore failed |
+| **Output** | Restore progress; service restart notification; the release the server runs now, if it is older than this command |
+| **Side effects** | Stops all services, replaces all data, has the server write its generated configuration for the restored data (Spec D.8a), then starts all services. The server runs the release the backup is from |
+| **Exit code 0** | Restore complete, configuration written, services started |
+| **Exit code 1** | Restore failed; or everything is restored and the services run, but the server couldn't write its configuration. The message then says how to finish |
 
 ---
 

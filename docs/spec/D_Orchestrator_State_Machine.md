@@ -292,6 +292,14 @@ This is the **only operation** that bypasses the orchestrator's state machine. I
 
 ---
 
+## D.8a Writing the Configuration at Start
+
+When the orchestrator starts, it compares its release with the one it noted in Valkey last (`orchestrator:last_seen_version`). If they differ, or if there is no note, it renders the compose file and the generated configuration from its own templates, `config.yaml` and the database, writes the files that differ, and brings the services onto them. It notes its release when that went well, and answers health checks only after it has tried.
+
+`vectis backup restore` uses this: with the services stopped and the data restored, it deletes the note, starts the orchestrator, and starts the other services once the note is back. Without that, the generated files would still be those from before the restore, and Rspamd, for one, wouldn't sign mail from the restored domains.
+
+---
+
 ## D.9 Plan Staleness
 
 A stored plan can become stale if the system state changes between `plan` and `apply`. The orchestrator checks for staleness at the start of `apply`:

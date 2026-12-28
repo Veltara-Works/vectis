@@ -13,13 +13,14 @@ import (
 	"github.com/valkey-io/valkey-go"
 )
 
-// lastSeenVersionKey is the Valkey key carrying the orchestrator binary
+// LastSeenVersionKey is the Valkey key carrying the orchestrator binary
 // version observed on the previous startup. Used by
 // SelfHealComposeOnVersionTransition to detect cross-version Apply jumps
 // where Phase 3.5 ran under the OLD orchestrator's templates and the NEW
 // orchestrator (now alive post-Phase-7) needs to reconcile any structural
-// drift between on-disk compose and its embedded templates.
-const lastSeenVersionKey = "orchestrator:last_seen_version"
+// drift between on-disk compose and its embedded templates. `vectis backup
+// restore` deletes it, so that the next start reconciles in any case.
+const LastSeenVersionKey = "orchestrator:last_seen_version"
 
 // selfHealAction captures the decision for what the orchestrator should
 // do given the prior + current version observations. Extracted as its own
@@ -80,7 +81,7 @@ func decideSelfHealAction(prev, current string, hasComposeGen, hasComposePath bo
 //  4. If anything changed, calls `docker compose up -d` on non-data services
 //     (excluding self) so the new mounts/services come live without
 //     requiring another manual Apply.
-//  5. Records the binary version to lastSeenVersionKey so subsequent
+//  5. Records the binary version to LastSeenVersionKey so subsequent
 //     restarts at the same version are no-ops.
 //
 // Failures are logged but never propagated — the orchestrator must come
@@ -354,7 +355,7 @@ func (o *Orchestrator) SelfHealComposeOnVersionTransition(
 }
 
 func (o *Orchestrator) readLastSeenVersion(ctx context.Context) (string, error) {
-	cmd := o.vk.B().Get().Key(lastSeenVersionKey).Build()
+	cmd := o.vk.B().Get().Key(LastSeenVersionKey).Build()
 	resp := o.vk.Do(ctx, cmd)
 	if err := resp.Error(); err != nil {
 		// Treat valkey nil (key absent) as empty, not error.
@@ -367,7 +368,7 @@ func (o *Orchestrator) readLastSeenVersion(ctx context.Context) (string, error) 
 }
 
 func (o *Orchestrator) writeLastSeenVersion(ctx context.Context, v string) error {
-	cmd := o.vk.B().Set().Key(lastSeenVersionKey).Value(v).Build()
+	cmd := o.vk.B().Set().Key(LastSeenVersionKey).Value(v).Build()
 	return o.vk.Do(ctx, cmd).Error()
 }
 

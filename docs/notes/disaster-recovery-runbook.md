@@ -252,6 +252,12 @@ vectis backup restore "$LATEST" --confirm  # On a TEST server only!
    ```bash
    vectis backup restore /var/vectis/backups/vectis-YYYYMMDD-HHMMSS.tar.gz --confirm
    ```
+   From v0.1.72 on, the restore also has the server write its configuration for
+   the restored data. With an older command, run `vectis config apply` afterwards:
+   until then, mail from the restored domains may go out without a DKIM signature.
+
+   The server then runs the release the backup is from. To get the current one,
+   run `vectis update plan` and `vectis update apply`.
    > ⚠️ **KNOWN GAP (2026-05-30 Scenario-B drill, Finding B — fixed in code on
    > branch `dr-scenario-b-2026-05-30`; lands in the next release, not yet deployed
    > to prod).** Until that release is on the server, this

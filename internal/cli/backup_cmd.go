@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,7 +15,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Veltara-Works/vectis/internal/backup"
+	"github.com/Veltara-Works/vectis/internal/engine"
 	"github.com/Veltara-Works/vectis/internal/logging"
+	"github.com/Veltara-Works/vectis/internal/orchestrator"
+	"github.com/Veltara-Works/vectis/internal/version"
 )
 
 // apiContainerName is the container that mounts both the mail-data volume and
@@ -373,6 +377,8 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 		cfg.EncryptionKey = secrets.API.Secret
 	}
 
+	cfg.ValkeyPassword = secrets.Valkey.Password
+
 	mgr := backup.NewManager(nil, logger, cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
@@ -382,7 +388,16 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(cmd.OutOrStdout(), "Restoring from %s...\n", backupPath)
 	}
 
-	if err := mgr.Restore(ctx, backupPath, nil); err != nil {
+	err = mgr.Restore(ctx, backupPath, nil)
+	compose, _ := os.ReadFile(cfg.ComposePath) // the restored one
+	running := engine.ComposeImageTag(compose)
+	if errors.Is(err, backup.ErrConfigNotWritten) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: the backup is restored and the services are running, but %s.\n"+
+			"Until that is done, mail from the restored domains may go out unsigned. To finish, %s\n",
+			err, howToFinish(version.Version, running))
+		os.Exit(1)
+	}
+	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: restore failed: %s\n", err)
 		os.Exit(1)
 	}
@@ -395,6 +410,10 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), string(out))
 	} else if !quiet {
 		fmt.Fprintln(cmd.OutOrStdout(), "\nRestore complete. All services restarted.")
+		if order, cmpErr := orchestrator.CompareReleaseTags(running, version.Version); cmpErr == nil && order < 0 {
+			fmt.Fprintf(cmd.OutOrStdout(), "The server runs %s now, the release the backup is from. "+
+				"To update it, run: sudo vectis update plan && sudo vectis update apply\n", running)
+		}
 	}
 
 	return nil

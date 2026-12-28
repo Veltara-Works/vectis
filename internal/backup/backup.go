@@ -103,6 +103,9 @@ type Config struct {
 	// already running, so the docker DB bring-up becomes a no-op.
 	DirectDB bool
 
+	// ValkeyPassword lets a restore on the host reach Valkey (writeServerConfig).
+	ValkeyPassword string
+
 	// Docker compose path for stopping/starting services.
 	ComposePath string
 
@@ -164,6 +167,10 @@ type Manager struct {
 	startServicesFn func(context.Context) error
 	healthCheckFn   func(context.Context) error
 
+	// writeConfigFn writes the generated configuration for the restored data. In
+	// the api container, which can't control the other services, it does nothing.
+	writeConfigFn func(context.Context) error
+
 	// dumpDBFn writes the database dump; restoreDBFn loads a SQL dump back into
 	// Postgres; ensureDBUpFn makes sure the DB container is running before that
 	// load. Defaults drive Docker (the production host path); the backup-restore
@@ -190,6 +197,10 @@ func NewManager(db *pgxpool.Pool, logger *slog.Logger, cfg Config) *Manager {
 	m.stopServicesFn = m.stopServices
 	m.startServicesFn = m.startServices
 	m.healthCheckFn = m.healthCheck
+	m.writeConfigFn = m.writeServerConfig
+	if db != nil {
+		m.writeConfigFn = func(context.Context) error { return nil }
+	}
 	if db != nil || cfg.DirectDB {
 		// Reachable-DB path: either a real pool (in-app/api container, reachable
 		// over the Docker network as cfg.DBUser) or an operator-supplied --db-host
@@ -1079,7 +1090,12 @@ func (m *Manager) runRestore(ctx context.Context, jobID, backupPath string) erro
 	}
 	m.jobProgress(ctx, jobID, 85, "DKIM keys restored")
 
-	// Step 7: Start services (85% -> 95%)
+	// Step 7: Write the configuration, then start services (85% -> 95%). The data
+	// is restored by now, so the services start even if the first part fails.
+	m.jobProgress(ctx, jobID, 86, "Writing the server's configuration")
+	m.logger.Info("restore: writing the server's configuration", "job_id", jobID)
+	configErr := m.writeConfigFn(ctx)
+
 	m.jobProgress(ctx, jobID, 88, "Starting services")
 	m.logger.Info("restore: starting services", "job_id", jobID)
 
@@ -1097,6 +1113,9 @@ func (m *Manager) runRestore(ctx context.Context, jobID, backupPath string) erro
 		// Non-fatal: services may still be starting up.
 	}
 
+	if configErr != nil {
+		return fmt.Errorf("%w: %w", ErrConfigNotWritten, configErr)
+	}
 	m.logger.Info("restore complete", "job_id", jobID, "backup_path", backupPath)
 	return nil
 }
