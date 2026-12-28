@@ -21,8 +21,6 @@ import (
 	"github.com/Veltara-Works/vectis/internal/validonx"
 )
 
-var validDomainRe = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9\-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]*[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$`)
-
 // validDKIMSelectorRe restricts a caller-supplied DKIM selector to DNS-label
 // characters (RFC 6376 §3.1: one or more labels). Without this, a PATCH-supplied
 // selector is rendered unescaped into the quoted `selector = "..."` field of the
@@ -224,7 +222,7 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusBadRequest, "MISSING_FIELDS", "Domain name is required")
 		return
 	}
-	if !validDomainRe.MatchString(req.Name) {
+	if !repository.ValidDomainName(req.Name) {
 		respondError(w, r, http.StatusBadRequest, "INVALID_DOMAIN", "Invalid domain name format")
 		return
 	}

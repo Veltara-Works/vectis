@@ -48,7 +48,7 @@ All transitions not listed below are rejected with `HTTP 409 Conflict`.
 | `failed` | `rolling_back` | `POST /rollback` | Recovery from failed state |
 | `rolling_back` | `idle` | Rollback succeeds | System restored to previous state |
 | `rolling_back` | `failed` | Rollback fails | **CRITICAL:** Manual intervention required |
-| `idle` / `completed` / `failed` | `recreating` | `POST /internal/recreate/begin` | `config apply` reserves the orchestrator before reading the live compose (#262). Refused during an orchestrator self-replace window |
+| `idle` / `completed` / `failed` | `recreating` | `POST /internal/recreate/begin` | `config apply` reserves the orchestrator before reading the live compose (#262); `domain add` and `domain remove` do while they rewrite the Rspamd config (#433). Refused during an orchestrator self-replace window |
 | `recreating` | `idle` (or `failed` if it was `failed`) | `POST /internal/recreate/cancel`, or the reservation expires (10 min) unused | Nothing to recreate, or the CLI stopped before writing |
 | `recreating` | `idle` | Every removal and recreate succeeded, each recreated service healthy | History `action = recreate`, `status = completed` |
 | `recreating` | `failed` | A step failed (stops there; later steps skipped) | No rollback: the change is configuration. Fix it and re-run `config apply` (allowed from `failed`) |
