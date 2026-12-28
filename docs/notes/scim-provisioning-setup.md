@@ -63,7 +63,8 @@ Supported operations: `POST/GET/PUT/PATCH/DELETE /Users`,
 
 1. Sign in to the admin UI as a **super_admin**.
 2. Go to **Single Sign-On** → **SCIM provisioning**.
-3. Click **Generate token**. The raw token (`scim_…`) and the SCIM **endpoint
+3. Click **Generate token**. If you have TOTP enabled, confirm with a code from
+   your authenticator app. The raw token (`scim_…`) and the SCIM **endpoint
    URL** are shown **once** — copy them now. Only a hash is stored; you cannot
    retrieve the token again.
 4. If you ever need to rotate, click **Regenerate** — this immediately revokes

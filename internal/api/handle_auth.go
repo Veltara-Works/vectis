@@ -288,10 +288,10 @@ func (s *Server) completeTOTPLogin(w http.ResponseWriter, r *http.Request, totpS
 }
 
 // acceptTOTPCode checks a TOTP code for every step that asks for one: signing
-// in, editing an admin, turning TOTP off. limitKey allows totpAcctRateLimit wrong
-// codes per window, and a code works once, whichever step it was used for. When
-// it returns false, the response has been written and a wrong code is in the
-// audit log under auditAction.
+// in, the steps in requireTOTPIfEnabled, turning TOTP off. limitKey allows
+// totpAcctRateLimit wrong codes per window, and a code works once, whichever step
+// it was used for. When it returns false, the response has been written and a
+// wrong code is in the audit log under auditAction.
 func (s *Server) acceptTOTPCode(w http.ResponseWriter, r *http.Request, admin *repository.Admin, code, limitKey, auditAction string) bool {
 	if !s.rateLimitOK(w, r, limitKey, totpAcctRateLimit, totpAcctRateWindow, "RATE_LIMITED") {
 		return false

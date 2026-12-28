@@ -91,7 +91,7 @@ A sign-in waiting for its TOTP code ends after 5 minutes, or when the admin's pa
 
 ### TOTP codes
 
-These rules hold for every step that asks for a code: signing in, editing an admin (A.7) and removing TOTP.
+An admin with TOTP enabled needs a code to sign in and to remove TOTP. The steps that decide who has access need one too, as `totp_code`: adding, editing or deleting an admin (A.7), and creating an API key (A.8) or a SCIM token. Without it they answer 400 `TOTP_REQUIRED`. If the request is made with an API key, it is the code of the key's owner. Revoking a key or a token needs no code. These rules hold for every code:
 
 - A code works once. Using the code you signed in with for the next step returns 401 `TOTP_INVALID`; wait for the next code. A request refused for another reason, such as a weak password, doesn't use up its code.
 - After 10 wrong codes, further codes are refused with 429 `RATE_LIMITED` until 15 minutes after the first of them. A right code starts the count again. Signing in has a count of its own.
@@ -214,11 +214,13 @@ Spam-list field-level extensions to `PATCH /domains/{domainID}` (`spam_threshold
 | Method | Endpoint | Purpose | Auth |
 |--------|----------|---------|------|
 | GET | /api/v1/admins | List admins | session |
-| POST | /api/v1/admins | Create admin | super |
+| POST | /api/v1/admins | Create admin (`email`, `password`, `role`, `domain_ids`, `totp_code`) | super |
 | PATCH | /api/v1/admins/{adminID} | Update admin (`email`, `role`, `password`, `domain_ids`, `revoke_api_keys`, `totp_code`) | super |
-| DELETE | /api/v1/admins/{adminID} | Delete admin | super |
+| DELETE | /api/v1/admins/{adminID} | Delete admin (header `X-Confirm-Delete: true`; body `totp_code`) | super |
 
 The Edit modal handles email + role + password + (when actor has TOTP enabled) a TOTP code in a single PATCH. There is no separate password-reset endpoint for admins — super_admin sets new password directly.
+
+`totp_code` is the acting admin's own code, needed if they have TOTP enabled (A.3). The body of the DELETE may be left out otherwise.
 
 A new password signs the admin out everywhere (A.3). A new email address ends unused reset links, which went to the old one. `"revoke_api_keys": true` revokes all of the admin's API keys, with or without a new password; the response then has `revoked_api_keys`, the number of keys that were active.
 
@@ -233,7 +235,7 @@ A new password signs the admin out everywhere (A.3). A new email address ends un
 | GET | /api/v1/messages | List messages (storage API) | session or api-key |
 | GET | /api/v1/messages/{messageID} | Get one message + delivery state | session or api-key |
 | GET | /api/v1/api-keys | List API keys | session |
-| POST | /api/v1/api-keys | Create API key | session |
+| POST | /api/v1/api-keys | Create API key (`name`, `scoped_domain_ids`, `rate_limit`, `expires_in_days`, `totp_code`) | session |
 | DELETE | /api/v1/api-keys/{keyID} | Revoke API key | session |
 
 - **Domain-scoped API keys.** A key created with `scoped_domain_ids` works only on routes about those domains, whatever its owner's role. Platform-wide routes (every super_admin route, `POST /domains`, `GET /admins`) and the owner's account routes (`/auth/sessions`, `/auth/totp*`, logout, SSO disconnect) return 403 `API_KEY_DOMAIN_SCOPE`. It can list and revoke only its owner's keys that are within its own scope.

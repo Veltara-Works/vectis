@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import AdminsPage from './Admins'
 
@@ -9,6 +9,8 @@ vi.mock('../api/client', () => ({
     updateAdmin: vi.fn(),
     deleteAdmin: vi.fn(),
     me: vi.fn(),
+    totpSetup: vi.fn(),
+    totpVerify: vi.fn(),
   },
 }))
 
@@ -181,6 +183,103 @@ describe('AdminsPage', () => {
 
     await waitFor(() => {
       expect(screen.getByText(/Your TOTP code/i)).toBeInTheDocument()
+    })
+  })
+
+  describe('adding and deleting', () => {
+    const other = { id: '42', email: 'other@test.com', role: 'admin', totp_enabled: false, created_at: '2026-01-01' }
+    const actingAdmin = (totp_enabled: boolean) => {
+      mockApi.me.mockResolvedValue({ id: 'self', email: 'me@test.com', role: 'super_admin', totp_enabled, tier: 'free', features: [] })
+      mockApi.listAdmins.mockResolvedValue([other])
+      mockApi.createAdmin.mockResolvedValue({ id: '43', email: 'new@test.com', role: 'admin' })
+      mockApi.deleteAdmin.mockResolvedValue(undefined)
+    }
+    const fill = (container: HTMLElement, selector: string, value: string) =>
+      fireEvent.change(container.querySelector(selector) as HTMLInputElement, { target: { value } })
+    const codeField = 'input[autocomplete="one-time-code"]'
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('adds an admin without a code when TOTP is off', async () => {
+      actingAdmin(false)
+      const { container } = render(<AdminsPage />)
+      await screen.findByText('other@test.com')
+      fireEvent.click(screen.getByRole('button', { name: 'Add Admin' }))
+      expect(container.querySelector(codeField)).toBeNull()
+      fill(container, 'input[type="email"]', 'new@test.com')
+      fill(container, 'input[type="password"]', 'a-good-password')
+      fireEvent.click(screen.getByRole('button', { name: 'Create Admin' }))
+      await screen.findByText('Admin new@test.com created')
+      expect(mockApi.createAdmin).toHaveBeenCalledWith('new@test.com', 'a-good-password', 'admin', undefined)
+    })
+
+    it('adds an admin with a code when TOTP is on', async () => {
+      actingAdmin(true)
+      const { container } = render(<AdminsPage />)
+      await screen.findByText('other@test.com')
+      fireEvent.click(screen.getByRole('button', { name: 'Add Admin' }))
+      fill(container, 'input[type="email"]', 'new@test.com')
+      fill(container, 'input[type="password"]', 'a-good-password')
+      expect((container.querySelector(codeField) as HTMLInputElement).required).toBe(true)
+      fill(container, codeField, '123456')
+      fireEvent.click(screen.getByRole('button', { name: 'Create Admin' }))
+      await screen.findByText('Admin new@test.com created')
+      expect(mockApi.createAdmin).toHaveBeenCalledWith('new@test.com', 'a-good-password', 'admin', '123456')
+
+      // The used code is gone from the form.
+      fireEvent.click(screen.getByRole('button', { name: 'Add Admin' }))
+      expect((container.querySelector(codeField) as HTMLInputElement).value).toBe('')
+    })
+
+    it('deletes an admin after a question when TOTP is off', async () => {
+      actingAdmin(false)
+      const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true)
+      vi.stubGlobal('confirm', confirm)
+      render(<AdminsPage />)
+      await screen.findByText('other@test.com')
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+      expect(mockApi.deleteAdmin).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+      await screen.findByText('Admin other@test.com deleted')
+      expect(mockApi.deleteAdmin).toHaveBeenCalledWith('42', undefined)
+    })
+
+    it('asks for the code in the same question when TOTP is on', async () => {
+      actingAdmin(true)
+      const confirm = vi.fn()
+      const prompt = vi.fn().mockReturnValueOnce(null).mockReturnValueOnce(' ').mockReturnValue(' 123456 ')
+      vi.stubGlobal('confirm', confirm)
+      vi.stubGlobal('prompt', prompt)
+      render(<AdminsPage />)
+      await screen.findByText('other@test.com')
+      // Wait until the page knows that TOTP is on.
+      fireEvent.click(screen.getByRole('button', { name: 'Add Admin' }))
+      await screen.findByText('Your TOTP code')
+
+      for (let cancelled = 0; cancelled < 2; cancelled++) {
+        fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+        expect(mockApi.deleteAdmin).not.toHaveBeenCalled()
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+      await screen.findByText('Admin other@test.com deleted')
+      expect(mockApi.deleteAdmin).toHaveBeenCalledWith('42', '123456')
+      expect(prompt).toHaveBeenCalledWith(expect.stringMatching(/Delete admin other@test\.com\?.*code from your authenticator app/s))
+      expect(confirm).not.toHaveBeenCalled()
+    })
+
+    it('asks for codes as soon as TOTP has been set up on this page', async () => {
+      actingAdmin(false)
+      mockApi.totpSetup.mockResolvedValue({ provisioning_uri: 'otpauth://totp/test' })
+      mockApi.totpVerify.mockResolvedValue(undefined as never)
+      const { container } = render(<AdminsPage />)
+      await screen.findByText('other@test.com')
+      fireEvent.click(screen.getByRole('button', { name: 'Setup TOTP' }))
+      await screen.findByText('otpauth://totp/test')
+      fill(container, codeField, '123456')
+      actingAdmin(true)
+      fireEvent.click(screen.getByRole('button', { name: /Verify/ }))
+      await screen.findByText('TOTP enabled successfully')
+      fireEvent.click(screen.getByRole('button', { name: 'Add Admin' }))
+      expect(await screen.findByText('Your TOTP code')).toBeInTheDocument()
     })
   })
 })

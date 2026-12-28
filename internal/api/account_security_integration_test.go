@@ -6,8 +6,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -316,6 +320,124 @@ func TestTOTP_CodeWorksOnceAcrossSteps(t *testing.T) {
 	expect("disable with the code used to edit", status, code, 401, "TOTP_INVALID")
 	status, code = env.disableTOTP(t, codes[2])
 	expect("disable with a fresh code", status, code, 200, "")
+}
+
+// The steps that decide who has access ask an admin with TOTP for a code, in the
+// dashboard and with an API key.
+func TestTOTP_AskedWhenAccessChanges(t *testing.T) {
+	type fields map[string]any
+	newAdmin := fmt.Sprintf("new-%d@example.com", time.Now().UnixNano())
+	for _, step := range []struct {
+		name, method, path string // OTHER, SELF and TOKEN stand for IDs
+		body               fields
+		wrongPath          string // refused for a reason of its own
+		wrongBody          fields
+		wrongCode          string
+		count              string // counts what the step changes
+		change             int
+	}{
+		{
+			"add an admin", "POST", "/api/v1/admins", fields{"email": newAdmin, "password": "a-good-password"},
+			"/api/v1/admins", fields{"email": newAdmin, "password": "short"}, "WEAK_PASSWORD",
+			`SELECT count(*) FROM admins WHERE email = '` + newAdmin + `'`, 1,
+		},
+		{
+			"delete an admin", "DELETE", "/api/v1/admins/OTHER", nil,
+			"/api/v1/admins/SELF", nil, "CANNOT_DELETE_SELF",
+			`SELECT count(*) FROM admins WHERE id = 'OTHER'`, -1,
+		},
+		{
+			"create an API key", "POST", "/api/v1/api-keys", fields{"name": "new"},
+			"/api/v1/api-keys", fields{"rate_limit": 10}, "MISSING_FIELDS",
+			`SELECT count(*) FROM api_keys WHERE admin_id = 'SELF'`, 1,
+		},
+		{
+			// A new token replaces the active one, so a refused request must leave that alone.
+			"create a SCIM token", "POST", "/api/v1/scim-tokens", fields{"expires_in_days": 30},
+			"", nil, "",
+			`SELECT count(*) FROM scim_tokens WHERE id = 'TOKEN' AND active`, -1,
+		},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			env := setupTestEnv(t)
+			mock := activateLicenseWithFeatures(t, env, "scim")
+			defer mock.Close()
+			defer deactivateLicense(t, env)
+			other, _ := createAdmin(t, env, "admin")
+			_, token := insertSCIMToken(t, env, true, nil)
+			key, _ := mintKey(t, env, nil)
+			ids := strings.NewReplacer("OTHER", other, "SELF", env.adminID, "TOKEN", token)
+
+			send := func(path string, body fields, code, apiKey string) (int, string) {
+				t.Helper()
+				raw := ""
+				if len(body) > 0 || code != "" {
+					all := fields{}
+					maps.Copy(all, body)
+					if code != "" {
+						all["totp_code"] = code
+					}
+					encoded, err := json.Marshal(all)
+					if err != nil {
+						t.Fatal(err)
+					}
+					raw = string(encoded)
+				}
+				req := httptest.NewRequest(step.method, ids.Replace(path), strings.NewReader(raw))
+				req.Header.Set("X-Confirm-Delete", "true")
+				if apiKey != "" {
+					req.Header.Set("Authorization", "Bearer "+apiKey)
+				} else {
+					req.AddCookie(&http.Cookie{Name: "vectis_session", Value: env.cookie})
+				}
+				w := httptest.NewRecorder()
+				env.handler.ServeHTTP(w, req)
+				return statusAndCode(t, w.Result())
+			}
+			count := func() (n int) {
+				t.Helper()
+				if err := env.pool.QueryRow(context.Background(), ids.Replace(step.count)).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+
+			codes := totpCodes(t, enrolTOTP(t, env))
+			if status, code := env.finishTOTP(t, env.startTOTP(t), codes[0]); status != 200 {
+				t.Fatalf("sign in: %d %s, want 200", status, code)
+			}
+			before := count()
+			for _, tc := range []struct {
+				name, code, key string
+				wantStatus      int
+				wantCode        string
+			}{
+				{"no code", "", "", 400, "TOTP_REQUIRED"},
+				{"API key, no code", "", key, 400, "TOTP_REQUIRED"},
+				{"the code used to sign in", codes[0], "", 401, "TOTP_INVALID"},
+				{"API key, the code used to sign in", codes[0], key, 401, "TOTP_INVALID"},
+			} {
+				if status, code := send(step.path, step.body, tc.code, tc.key); status != tc.wantStatus || code != tc.wantCode {
+					t.Errorf("%s: %d %s, want %d %s", tc.name, status, code, tc.wantStatus, tc.wantCode)
+				}
+			}
+			if step.wrongCode != "" {
+				if status, code := send(step.wrongPath, step.wrongBody, codes[1], ""); status != 400 || code != step.wrongCode {
+					t.Errorf("refused for another reason: %d %s, want 400 %s", status, code, step.wrongCode)
+				}
+			}
+			if n := count(); n != before {
+				t.Errorf("refused requests changed the count from %d to %d", before, n)
+			}
+
+			if status, code := send(step.path, step.body, codes[1], ""); status >= 300 {
+				t.Errorf("with a fresh code: %d %s, want success", status, code)
+			}
+			if n := count(); n != before+step.change {
+				t.Errorf("count after the step: %d, want %d", n, before+step.change)
+			}
+		})
+	}
 }
 
 // Ten wrong codes block the steps of a signed-in admin, but not signing in.

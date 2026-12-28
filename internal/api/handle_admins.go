@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"regexp"
 
@@ -18,6 +20,7 @@ type createAdminRequest struct {
 	Password  string   `json:"password"`
 	Role      string   `json:"role"`
 	DomainIDs []string `json:"domain_ids,omitempty"` // required when role is domain_admin
+	TOTPCode  string   `json:"totp_code,omitempty"`  // see requireTOTPIfEnabled
 }
 
 // adminView is the public representation of an admin (never includes password_hash).
@@ -129,6 +132,10 @@ func (s *Server) handleCreateAdmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !s.requireTOTPIfEnabled(w, r, req.TOTPCode) {
+		return
+	}
+
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
 		s.logger.Error("hash password failed", "error", err)
@@ -195,7 +202,13 @@ func (s *Server) countSuperAdmins(ctx context.Context) (int, error) {
 }
 
 // requireTOTPIfEnabled checks that the acting admin supplied a valid TOTP code
-// if they have TOTP enabled. Returns true if the request should proceed.
+// if they have TOTP enabled. With an API key, the acting admin is its owner.
+// Returns true if the request should proceed.
+//
+// Call it in every handler that changes who has access: admins and their
+// passwords, API keys, SCIM tokens. Taking access away from a key or token needs
+// no code, so that it stays quick. Call it after all other checks: a request
+// refused by one of them then doesn't use up its code.
 func (s *Server) requireTOTPIfEnabled(w http.ResponseWriter, r *http.Request, code string) bool {
 	acting, err := s.admins.GetByID(r.Context(), getAdminID(r.Context()))
 	if err != nil || acting == nil {
@@ -419,6 +432,12 @@ func (s *Server) handleUpdateAdmin(w http.ResponseWriter, r *http.Request) {
 
 // --- DELETE /api/v1/admins/{adminID} ---
 
+// deleteAdminRequest is the body of DELETE /admins/{id}. It may be left out by an
+// admin without TOTP.
+type deleteAdminRequest struct {
+	TOTPCode string `json:"totp_code,omitempty"`
+}
+
 func (s *Server) handleDeleteAdmin(w http.ResponseWriter, r *http.Request) {
 	targetID := chi.URLParam(r, "adminID")
 
@@ -426,6 +445,12 @@ func (s *Server) handleDeleteAdmin(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("X-Confirm-Delete") != "true" {
 		respondError(w, r, http.StatusBadRequest, "CONFIRMATION_REQUIRED",
 			"Set X-Confirm-Delete: true header to confirm deletion")
+		return
+	}
+
+	var req deleteAdminRequest
+	if err := decodeJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
+		respondError(w, r, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON request body")
 		return
 	}
 
@@ -460,6 +485,10 @@ func (s *Server) handleDeleteAdmin(w http.ResponseWriter, r *http.Request) {
 				"Cannot delete the last super_admin — promote another admin first")
 			return
 		}
+	}
+
+	if !s.requireTOTPIfEnabled(w, r, req.TOTPCode) {
+		return
 	}
 
 	deleted, err := s.admins.Delete(r.Context(), targetID)

@@ -1,6 +1,7 @@
 import { useState, useEffect, FormEvent } from 'react'
 import { api } from '../api/client.ts'
 import { extractError } from '../lib/errors.ts'
+import { promptTotpCode } from '../lib/totp.ts'
 
 interface Admin {
   id: string; email: string; role: string; totp_enabled: boolean;
@@ -65,10 +66,25 @@ function PasswordInput({ value, onChange, placeholder, required, autoFocus }: {
   )
 }
 
+function TotpCodeField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <div className="form-group">
+      <label>Your TOTP code</label>
+      <input type="text" value={value} onChange={e => onChange(e.target.value)}
+        placeholder="6-digit code" required maxLength={6} pattern="[0-9]{6}" inputMode="numeric"
+        autoComplete="one-time-code" />
+      <small className="text-muted">
+        Required because you have TOTP enabled on your own account. A code works only once: if you
+        have just signed in with this one, wait for the next.
+      </small>
+    </div>
+  )
+}
+
 export default function AdminsPage() {
   const [admins, setAdmins] = useState<Admin[]>([])
   const [showAdd, setShowAdd] = useState(false)
-  const [form, setForm] = useState({ email: '', password: '', role: 'admin' })
+  const [form, setForm] = useState({ email: '', password: '', role: 'admin', totp_code: '' })
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [totpURI, setTotpURI] = useState('')
@@ -78,11 +94,11 @@ export default function AdminsPage() {
   const [currentAdminTotp, setCurrentAdminTotp] = useState(false)
   const [currentAdminId, setCurrentAdminId] = useState('')
 
-  const load = () => api.listAdmins().then(d => setAdmins(d || [])).catch(() => setError('Failed to load admins'))
-  useEffect(() => {
-    load()
+  const load = () => {
+    api.listAdmins().then(d => setAdmins(d || [])).catch(() => setError('Failed to load admins'))
     api.me().then(m => { setCurrentAdminTotp(m.totp_enabled); setCurrentAdminId(m.id) }).catch(() => {})
-  }, [])
+  }
+  useEffect(() => { load() }, [])
 
   const openEdit = (a: Admin) => {
     setEditTarget(a)
@@ -135,8 +151,8 @@ export default function AdminsPage() {
     e.preventDefault()
     setError(''); setSuccess('')
     try {
-      await api.createAdmin(form.email, form.password, form.role)
-      setForm({ email: '', password: '', role: 'admin' })
+      await api.createAdmin(form.email, form.password, form.role, form.totp_code || undefined)
+      setForm({ email: '', password: '', role: 'admin', totp_code: '' })
       setShowAdd(false)
       setSuccess(`Admin ${form.email} created`)
       load()
@@ -146,10 +162,12 @@ export default function AdminsPage() {
   }
 
   const handleDelete = async (id: string, email: string) => {
-    if (!confirm(`Delete admin ${email}? This cannot be undone.`)) return
+    const question = `Delete admin ${email}? This cannot be undone.`
+    const code = currentAdminTotp ? promptTotpCode(question) : undefined
+    if (currentAdminTotp ? !code : !confirm(question)) return
     setError(''); setSuccess('')
     try {
-      await api.deleteAdmin(id)
+      await api.deleteAdmin(id, code)
       setSuccess(`Admin ${email} deleted`)
       load()
     } catch (err: unknown) {
@@ -266,17 +284,7 @@ export default function AdminsPage() {
               </div>
             )}
             {currentAdminTotp && (
-              <div className="form-group">
-                <label>Your TOTP code</label>
-                <input type="text" value={editForm.totp_code}
-                  onChange={e => setEditForm({ ...editForm, totp_code: e.target.value })}
-                  placeholder="6-digit code" required maxLength={6} pattern="[0-9]{6}" inputMode="numeric"
-                  autoComplete="one-time-code" />
-                <small className="text-muted">
-                  Required because you have TOTP enabled on your own account. A code works only once: if you
-                  have just signed in with this one, wait for the next.
-                </small>
-              </div>
+              <TotpCodeField value={editForm.totp_code} onChange={v => setEditForm({ ...editForm, totp_code: v })} />
             )}
             <button className="btn" type="submit">Save Changes</button>
             <button type="button" className="btn btn-sm" style={{ marginLeft: '0.5rem' }} onClick={closeEdit}>Cancel</button>
@@ -305,6 +313,9 @@ export default function AdminsPage() {
                 <option value="domain_admin">domain_admin</option>
               </select>
             </div>
+            {currentAdminTotp && (
+              <TotpCodeField value={form.totp_code} onChange={v => setForm({ ...form, totp_code: v })} />
+            )}
             <button className="btn" type="submit">Create Admin</button>
           </form>
         </div>
