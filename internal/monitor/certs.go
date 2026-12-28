@@ -72,12 +72,13 @@ func (m *Monitor) checkCerts(ctx context.Context, force bool) {
 	wg.Wait()
 
 	m.certNext = now.Add(certCheckInterval)
+	temporaryOK := m.cfg.CertTemporaryOK != nil && m.cfg.CertTemporaryOK()
 	previous := m.Certs()
 	for i := range results {
 		r := &results[i]
 		if r.Err != nil {
 			m.certNext = now.Add(certRetryInterval)
-		} else if !r.Cert.Temporary {
+		} else if !r.Cert.Temporary || temporaryOK {
 			continue
 		}
 		r.since = now
@@ -89,7 +90,7 @@ func (m *Monitor) checkCerts(ctx context.Context, force bool) {
 	}
 	m.certs.Store(&results)
 
-	v := evalCerts(results, m.cfg.Hostname, now, m.cfg.CertWarnDays, m.cfg.CertTemporaryOK)
+	v := evalCerts(results, m.cfg.Hostname, now, m.cfg.CertWarnDays, temporaryOK)
 	switch {
 	case v.severity != "":
 		if m.alerter.Send(ctx, v.severity, "tls", v.message) && m.certNotify != nil {

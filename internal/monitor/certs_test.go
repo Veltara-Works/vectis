@@ -183,6 +183,24 @@ func TestCheckCerts(t *testing.T) {
 		t.Fatalf("answers again, but still open: %v", open)
 	}
 
+	// Without a certificate provider a temporary certificate is there to stay.
+	// Once there is one (config.yaml can change meanwhile), it gets three hours.
+	without := true
+	m.cfg.CertTemporaryOK = func() bool { return without }
+	emails, served = nil, cert(now, 90*day, 90*day)
+	served.Temporary = true
+	run(3 * day)
+	without = false
+	run(2 * time.Hour)
+	if len(emails) != 0 {
+		t.Fatalf("temporary certificate: %q, want no warning yet", emails)
+	}
+	run(3 * time.Hour)
+	if len(emails) != 1 || !strings.Contains(emails[0], "only a temporary one") {
+		t.Fatalf("five hours with a provider: %q, want one warning", emails)
+	}
+	served = cert(now, 90*day, 90*day)
+
 	// A manual run looks at once.
 	looks = 0
 	m.checkCerts(t.Context(), true)

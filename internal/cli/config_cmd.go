@@ -262,18 +262,8 @@ func validateConfig(cfg *config.VectisConfig) []validateError {
 			})
 		}
 	case "custom":
-		if cfg.TLS.CertPath == "" {
-			errs = append(errs, validateError{
-				Field:   "tls.cert_path",
-				Message: "required when tls.provider is custom",
-			})
-		}
-		if cfg.TLS.KeyPath == "" {
-			errs = append(errs, validateError{
-				Field:   "tls.key_path",
-				Message: "required when tls.provider is custom",
-			})
-		}
+		certErrs, _ := checkOwnCert(cfg, time.Now())
+		errs = append(errs, certErrs...)
 	case "":
 		errs = append(errs, validateError{
 			Field:   "tls.provider",
@@ -486,7 +476,7 @@ func validateSecrets(secrets *config.VectisSecrets) []validateError {
 // validators (such as the bring-your-own-key Spamhaus notice, #260). The CLI's
 // own checks above produce the errors; warnings never change the exit code.
 func validateWarnings(cfg *config.VectisConfig, secrets *config.VectisSecrets) []validateError {
-	var warns []validateError
+	_, warns := checkOwnCert(cfg, time.Now())
 	for _, r := range []*config.ValidationResult{config.ValidateConfig(cfg), config.ValidateSecrets(secrets)} {
 		for _, w := range r.Warnings {
 			warns = append(warns, validateError{Field: w.Field, Message: w.Message})

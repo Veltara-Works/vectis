@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -583,6 +584,11 @@ var funcMap = template.FuncMap{
 	"join":     func(s []string, sep string) string { return strings.Join(s, sep) },
 	"hasFloat": func(p *float64) bool { return p != nil },
 	"hasBool":  func(p *bool) bool { return p != nil },
+	// A quoted YAML string for docker-compose.yml, where $ would start a variable.
+	"composeString": func(s string) (string, error) {
+		quoted, err := json.Marshal(s)
+		return strings.ReplaceAll(string(quoted), "$", "$$"), err
+	},
 	// Dovecot 2.4 mail_location → mail_driver/mail_path/mail_home conversion.
 	"mailDriver": func(loc string) string { d, _ := splitMailLocation(loc); return d },
 	"mailPath":   func(loc string) string { _, p := splitMailLocation(loc); return dovecotMailVars(p) },

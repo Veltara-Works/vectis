@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -59,6 +60,7 @@ type Server struct {
 	dkimBasePath       string
 	webDir             string
 	genDir             string // directory for generated config files
+	configDir          string // folder with config.yaml
 	verifyStatePath    string // host `vectis verify` record (read-only mount); empty = default
 	callbackBaseURL    string // public base URL (OIDC/SAML callbacks, SCIM meta.location)
 	cfg                *config.VectisConfig
@@ -167,6 +169,7 @@ type Config struct {
 	DKIMBasePath        string
 	WebDir              string // path to static UI files (optional)
 	GenDir              string // path to generated config output directory
+	ConfigDir           string // folder with config.yaml, for settings that apply without a restart
 	VectisCfg           *config.VectisConfig
 	VectisSecrets       *config.VectisSecrets
 	OrchestratorURL     string   // http://orchestrator:8081 or https://orchestrator:8081
@@ -220,6 +223,7 @@ func New(db *pgxpool.Pool, vk valkey.Client, cfg Config, logger *slog.Logger) *S
 		dkimBasePath:       cfg.DKIMBasePath,
 		webDir:             cfg.WebDir,
 		genDir:             cfg.GenDir,
+		configDir:          cfg.ConfigDir,
 		callbackBaseURL:    cfg.CallbackBaseURL,
 		cfg:                cfg.VectisCfg,
 		secrets:            cfg.VectisSecrets,
@@ -504,7 +508,7 @@ func (s *Server) StartMonitor() {
 	monCfg := monitor.DefaultConfig()
 	monCfg.Hostname = s.hostname
 	monCfg.CertListeners = vectistls.Listeners("vectis-traefik", "vectis-postfix", "vectis-dovecot")
-	monCfg.CertTemporaryOK = s.cfg.TLS.Provider == ""
+	monCfg.CertTemporaryOK = func() bool { return s.tlsProvider() == "" }
 
 	s.monitor = monitor.New(s.db, s.vk, s.alerter, monCfg, s.logger.With("component", "monitor"))
 	// Email alerts are off by default. Like a failed backup, a certificate that
@@ -514,7 +518,7 @@ func (s *Server) StartMonitor() {
 			// In the background: the sender has no deadline of its own, and the
 			// monitor's other checks must not wait for a stalled mail server.
 			go func() {
-				if err := s.notifications.SendCertWarning(s.secrets.API.AdminEmail, message, s.cfg.TLS.Provider == "custom"); err != nil {
+				if err := s.notifications.SendCertWarning(s.secrets.API.AdminEmail, message, s.tlsProvider() == "custom"); err != nil {
 					s.logger.Error("send certificate warning", "error", err)
 				}
 			}()
@@ -530,6 +534,15 @@ func (s *Server) StartMonitor() {
 		return st.Enabled, st.Schedule, st.Timezone
 	})
 	s.monitor.Start()
+}
+
+// tlsProvider returns tls.provider as config.yaml has it now: `vectis config
+// apply` switches the certificate without restarting the api.
+func (s *Server) tlsProvider() string {
+	if cfg, err := config.LoadConfig(filepath.Join(s.configDir, "config.yaml")); err == nil {
+		return cfg.TLS.Provider
+	}
+	return s.cfg.TLS.Provider
 }
 
 // StopMonitor stops the background health monitor if it is running.

@@ -27,11 +27,12 @@ func GenerateSelfSigned(certDir, hostname string) error {
 }
 
 // GenerateSelfSignedPlaceholder creates a short-lived self-signed cert
-// used as a mail-TLS bootstrap when the real Let's Encrypt cert hasn't
-// been issued yet (e.g. Traefik still completing HTTP-01, LE rate-limited,
-// port-80 unreachable). Same shape as GenerateSelfSigned but:
+// used as a mail-TLS bootstrap when the real cert isn't there yet (e.g.
+// Traefik still completing HTTP-01, LE rate-limited, port-80 unreachable,
+// or tls.provider custom with files that can't be used). Same shape as
+// GenerateSelfSigned but:
 //
-//   - Organization = "VECTIS PLACEHOLDER — awaiting Let's Encrypt" so
+//   - Organization = "VECTIS PLACEHOLDER — awaiting the real certificate" so
 //     any cert-validation tooling can identify + skip placeholder certs.
 //   - Validity = 7 days, short enough that a forgotten placeholder can't
 //     linger silently serving mail indefinitely.
@@ -48,7 +49,7 @@ func GenerateSelfSignedPlaceholder(certDir, hostname string) error {
 	return generateSelfSigned(selfSignedOptions{
 		CertDir:      certDir,
 		Hostname:     hostname,
-		Organization: placeholderOrg + " — awaiting Let's Encrypt",
+		Organization: placeholderOrg + " — awaiting the real certificate",
 		Validity:     7 * 24 * time.Hour,
 		WriteCertPem: true,
 	})

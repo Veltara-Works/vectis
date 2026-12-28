@@ -31,7 +31,7 @@ type Config struct {
 	// where nothing is going to replace a temporary certificate.
 	CertListeners   []vectistls.Listener
 	Hostname        string
-	CertTemporaryOK bool
+	CertTemporaryOK func() bool // nil: never
 
 	// Backup-age check (C-1). When BackupEnabled is true the monitor flags a
 	// stale or absent last-successful-backup. Schedule/Timezone are the effective

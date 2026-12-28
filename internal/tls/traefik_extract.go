@@ -256,38 +256,36 @@ func reloadMailServices(ctx context.Context, opts ExtractOptions) {
 		if svc.name == "" {
 			continue
 		}
-		// Bound each docker invocation with its own timeout (TLS-2). Without it
-		// the commands inherit only the long-lived Watch ctx, so a wedged docker
-		// daemon would block CombinedOutput() indefinitely and stall the whole
-		// cert-rotation watch loop. A per-command deadline lets a hung reload
-		// fail loudly and the loop keep polling.
-		startCtx, cancelStart := context.WithTimeout(ctx, dockerCmdTimeout)
-		startCmd := exec.CommandContext(startCtx, "docker", "container", "start", svc.name)
-		if out, err := startCmd.CombinedOutput(); err != nil {
-			opts.Logger.Warn("docker container start failed",
-				"container", svc.name,
-				"error", err,
-				"output", strings.TrimSpace(string(out)),
-			)
-			// Do not skip the reload — `start` may have failed because the
-			// container is already running, in which case the reload is the
-			// path we actually want.
-		}
-		cancelStart()
-		execCtx, cancelExec := context.WithTimeout(ctx, dockerCmdTimeout)
-		args := append([]string{"exec", svc.name}, svc.reload...)
-		out, err := exec.CommandContext(execCtx, "docker", args...).CombinedOutput()
-		cancelExec()
-		if err != nil {
-			opts.Logger.Warn("reload failed",
-				"container", svc.name,
-				"error", err,
-				"output", strings.TrimSpace(string(out)),
-			)
+		if err := reloadMailService(ctx, opts.Logger, svc.name, svc.reload...); err != nil {
+			opts.Logger.Warn("reload failed", "container", svc.name, "error", err)
 			continue
 		}
 		opts.Logger.Info("reloaded", "container", svc.name)
 	}
+}
+
+// reloadMailService starts one container if it is stopped, then reloads it.
+func reloadMailService(ctx context.Context, log *slog.Logger, container string, reload ...string) error {
+	// Bound each docker invocation with its own timeout (TLS-2). Without it
+	// the commands inherit only the long-lived Watch ctx, so a wedged docker
+	// daemon would block CombinedOutput() indefinitely and stall the whole
+	// cert-rotation watch loop. A per-command deadline lets a hung reload
+	// fail loudly and the loop keep polling.
+	startCtx, cancelStart := context.WithTimeout(ctx, dockerCmdTimeout)
+	defer cancelStart()
+	if out, err := exec.CommandContext(startCtx, "docker", "container", "start", container).CombinedOutput(); err != nil {
+		// Do not skip the reload — `start` may have failed because the
+		// container is already running, in which case the reload is the
+		// path we actually want.
+		log.Warn("docker container start failed", "container", container, "error", err, "output", strings.TrimSpace(string(out)))
+	}
+	execCtx, cancelExec := context.WithTimeout(ctx, dockerCmdTimeout)
+	defer cancelExec()
+	out, err := exec.CommandContext(execCtx, "docker", append([]string{"exec", container}, reload...)...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // Watch runs the extraction loop until ctx is cancelled. PollInterval
@@ -372,7 +370,7 @@ func maybeWritePlaceholder(opts ExtractOptions, log *slog.Logger) error {
 		"hostname", opts.Hostname,
 		"out_dir", opts.OutDir,
 		"validity_days", 7,
-		"note", "will be replaced when Traefik issues the real cert",
+		"note", "will be replaced by the real cert",
 	)
 	if err := GenerateSelfSignedPlaceholder(opts.OutDir, opts.Hostname); err != nil {
 		return fmt.Errorf("generate placeholder: %w", err)

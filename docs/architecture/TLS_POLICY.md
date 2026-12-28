@@ -60,7 +60,7 @@ codebases that link `libssl`:
 | **vectis-dovecot** | IMAPS (993), POP3S (995), ManageSieve TLS | Same. Postfix's delivery partner; replacing one means replacing both. |
 | **vectis-rspamd** | Outbound HTTPS to RBLs, DMARC reporting | C codebase, upstream dep. |
 | **Traefik** | ACME challenges (HTTP-01 / DNS-01) | Go (`crypto/tls`); memory-safe. Single ACME flow for both HTTP and mail. |
-| **vectis-cert-extractor** (sidecar) | Parses Traefik's `acme.json`, writes PEM, HUPs mail containers on rotation | Go (`crypto/tls`); minimal blast radius; replaces the former `acme.sh` sidecar (see ADR-009). |
+| **vectis-cert-extractor** (sidecar) | Parses Traefik's `acme.json`, writes PEM and reloads the mail containers on rotation. With `tls.provider: custom` it checks and copies the operator's PEM files instead, for web as well | Go (`crypto/tls`); minimal blast radius; replaces the former `acme.sh` sidecar (see ADR-009). |
 | **vectis-webmail** (Roundcube) | IMAPS to Dovecot from PHP | Upstream PHP + libssl. |
 
 **Maintenance commitment:** these services stay current via their

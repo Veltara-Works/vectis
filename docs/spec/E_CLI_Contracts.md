@@ -120,6 +120,8 @@ Installing Vectis...
 ═══════════════════════════════════════════
 ```
 
+**Your own certificate (`tls.provider: custom`).** Install stops before it changes anything if the certificate can't be used (see `config validate`). Otherwise it waits up to 60 s until web presents it, instead of waiting for DNS and Let's Encrypt.
+
 ---
 
 ## E.3 Status & Health Commands
@@ -214,6 +216,15 @@ Configuration validation failed:
 
 3 errors found.
 ```
+
+**Your own certificate (`tls.provider: custom`).** `config validate`, `config diff`, `config apply` and `install` look at the files in `tls.cert_path` and `tls.key_path`:
+
+| | Finding |
+|---|---|
+| **Error** | A path is missing or not absolute, there is no such file, or it is a link that leads out of the folder the server gets to see (the folder with the file; for certbot's `live/<name>/`, the folder above `live`) |
+| **Error** | Not PEM, or the key is protected with a passphrase or belongs to another certificate (the server's own certificate comes first in the file, then the intermediate ones) |
+| **Error** | The certificate has expired or isn't valid yet |
+| **Warning** | The certificate isn't for `hostname` (web then answers with a temporary one), expires within 14 days, or has no intermediate certificates below it |
 
 ---
 

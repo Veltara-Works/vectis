@@ -134,7 +134,9 @@ A common cause is that port 80 can't be reached from the internet, or that
 %s no longer points to this server.`, n.hostname)
 	if ownCertificate {
 		help = `This server uses your own certificate: put the renewed files in the place of
-the old ones (tls.cert_path and tls.key_path in config.yaml).`
+the old ones (tls.cert_path and tls.key_path in config.yaml). The server loads
+them within a minute. To check them:
+  sudo vectis config validate`
 	}
 	msg := &Message{
 		From:    n.from(),

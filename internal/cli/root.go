@@ -101,6 +101,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		DKIMBasePath:        secrets.DKIM.KeyBasePath,
 		WebDir:              webDir,
 		GenDir:              "/var/vectis/generated",
+		ConfigDir:           configDir,
 		VectisCfg:           cfg,
 		VectisSecrets:       secrets,
 		OrchestratorURL:     orchURL,

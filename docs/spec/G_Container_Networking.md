@@ -101,6 +101,10 @@ This matrix shows which **core mail/data-plane** containers can reach which. "�
 
 The Admin UI is a React SPA served as static files. It communicates exclusively with the Go API via HTTP. There is no reason for the UI container to have network access to the database or cache. If the UI container were compromised (e.g., via a supply chain attack on an npm dependency), the blast radius is limited to what the UI can do through the API — which is authenticated and rate-limited.
 
+### How your own certificate reaches the services
+
+With `tls.provider: custom` the cert-extractor sees the folders of `tls.cert_path` and `tls.key_path`, read-only. It checks the certificate every 30 s and copies a new one to where the services read theirs: the `mail-certs` volume (Postfix, Dovecot) and `custom/` in the `traefik-acme` volume (Traefik). Then it reloads Postfix and Dovecot and restarts Traefik, which doesn't notice a changed certificate file; web connections drop for about a second. It needs no other network than `vectis-mail`, and no other service sees the operator's folders. A certificate that can't work (unreadable, expired, key of another one) is not copied, so after a bad renewal the services keep the one they have.
+
 ### Why the Orchestrator requires data network access
 
 The orchestrator requires `vectis-data` network access for Postgres advisory locks, crash recovery state queries, and `pg_dump`/`psql` snapshot operations. This is an acknowledged deviation from the original isolation design — the orchestrator's database access is limited to these operational functions and does not access mail entity data.
