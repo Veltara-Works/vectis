@@ -1211,6 +1211,11 @@ func (o *Orchestrator) doRollback(ctx context.Context, snapshotPath string) erro
 		if err := RestoreConfigsBackup(o.cfg.GeneratedConfigDir, configBackupDir, nil); err != nil {
 			return recover(fmt.Errorf("rollback restore configs: %w", err))
 		}
+		// These files are for the domains and settings from before the update.
+		if err := o.rewriteConfigs(ctx); err != nil {
+			o.logger.Warn("rollback: the previous version could not write its configuration again. Domains that were added since the update are missing in it until the next config apply",
+				"error", err)
+		}
 	}
 	if err := o.docker.ApplyComposeServices(ctx, VectisImageServicesExcludingSelf()); err != nil {
 		return recover(fmt.Errorf("rollback apply compose: %w", err))

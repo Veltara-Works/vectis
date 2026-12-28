@@ -2,9 +2,12 @@ package orchestrator
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -178,5 +181,94 @@ func mustWrite(t *testing.T, path, content string, mode os.FileMode) {
 	// WriteFile is umask-masked; force the exact mode so the exec-bit assertion is reliable.
 	if err := os.Chmod(path, mode); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// fakeDocker puts a docker first and alone on the PATH that notes its arguments in the
+// file calls and says that everything is healthy. Its `config generate` writes the
+// files in the folder rendered, and fails without that folder.
+func fakeDocker(t *testing.T) (calls, rendered string) {
+	t.Helper()
+	bin := t.TempDir()
+	calls, rendered = filepath.Join(bin, "calls"), filepath.Join(bin, "rendered")
+	script := "#!/bin/sh\necho \"$*\" >>'" + calls + "'\n" + `case "$*" in
+*--services*) echo api ;;
+*NetworkSettings*) echo '{"vectis_vectis-data": {}}' ;;
+*inspect*) echo healthy ;;
+*"config generate"*)
+	for a in "$@"; do
+		case $a in *:/out) exec /bin/cp -R '` + rendered + `/.' "${a%:/out}" ;; esac
+	done ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	return calls, rendered
+}
+
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		mustWrite(t, filepath.Join(dir, name), content, 0o644)
+	}
+}
+
+// The version in the compose file writes the configs. Only what differs is replaced,
+// and never the compose file.
+func TestRewriteConfigs(t *testing.T) {
+	calls, rendered := fakeDocker(t)
+	dir := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.ComposePaths, cfg.GeneratedConfigDir, cfg.ConfigDirHost = []string{filepath.Join(dir, "docker-compose.yml")}, dir, "/etc/vectis"
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	o := &Orchestrator{cfg: cfg, logger: logger, docker: NewDockerManager(cfg, logger)}
+
+	compose := "services: {api: {image: 'api:v1'}, rspamd: {image: 'rspamd:v1'}}"
+	const allow, block, strip = "rspamd/maps/allow_email.map", "rspamd/maps/block_email.map", "rspamd/maps/strip_headers.map"
+	writeFiles(t, dir, map[string]string{"docker-compose.yml": compose, "postfix/main.cf": "same", "rspamd/dkim_signing.conf": "a.test", allow: "# list\na.test:x@y.test\n", block: "# list\na.test:x@z.test\n", strip: "# list\na.test X-Mailer\n"})
+	writeFiles(t, rendered, map[string]string{"docker-compose.yml": "services: {}", "postfix/main.cf": "same", "rspamd/dkim_signing.conf": "a.test later.test", allow: "# list\nlater.test:x@y.test\n", block: "# list\n\n", strip: "# list\n\n"})
+	mustWrite(t, filepath.Join(rendered, "postgres/init-users.sh"), "new", 0o755)
+	stat := func(name string) os.FileInfo {
+		t.Helper()
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	same := stat("postfix/main.cf")
+
+	if err := o.rewriteConfigs(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"docker-compose.yml": compose, "postfix/main.cf": "same", "rspamd/dkim_signing.conf": "a.test later.test", "postgres/init-users.sh": "new",
+		allow: "# list\nlater.test:x@y.test\n", block: "# list\na.test:x@z.test\n", // the empty one may be a list that could not be read
+		strip: "# list\n\n",
+	} {
+		if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != want {
+			t.Errorf("%s: %q, %v, want %q", name, got, err, want)
+		}
+	}
+	if !os.SameFile(same, stat("postfix/main.cf")) {
+		t.Error("a file that is the same was replaced")
+	}
+	if mode := stat("postgres/init-users.sh").Mode(); mode != 0o755 {
+		t.Errorf("mode %v of a script", mode)
+	}
+	if got, _ := os.ReadFile(calls); !strings.Contains(string(got), " api:v1 config generate ") {
+		t.Errorf("the version in the compose file did not write the configs:\n%s", got)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".*")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+
+	for name, content := range map[string]string{"no API in it": "services: {}", "not readable": "services: ["} {
+		writeFiles(t, dir, map[string]string{"docker-compose.yml": content})
+		if err := o.rewriteConfigs(context.Background()); err == nil {
+			t.Errorf("compose file with %s: no error", name)
+		}
 	}
 }
