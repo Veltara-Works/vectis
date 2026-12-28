@@ -69,6 +69,26 @@ func resetLink(t *testing.T, env *testEnv, adminID string) (token string, usable
 	}
 }
 
+// Signing out ends this session only, also when Postgres doesn't list it.
+func TestLogout_EndsThisSession(t *testing.T) {
+	env := setupTestEnv(t)
+	_, email := createAdmin(t, env, "admin")
+	for _, listed := range []bool{true, false} {
+		laptop, phone := loginCookie(t, env, email, subAdminPassword), loginCookie(t, env, email, subAdminPassword)
+		if !listed {
+			if _, err := env.pool.Exec(context.Background(), `DELETE FROM sessions WHERE admin_id = (SELECT id FROM admins WHERE email = $1)`, email); err != nil {
+				t.Fatal(err)
+			}
+		}
+		resp := env.doAs(t, laptop, "POST", "/api/v1/auth/logout", "")
+		resp.Body.Close()
+		if resp.StatusCode != 200 || signedIn(t, env, laptop) || !signedIn(t, env, phone) {
+			t.Errorf("listed in Postgres %t: status %d, laptop signed in %t, phone %t; want 200, false, true",
+				listed, resp.StatusCode, signedIn(t, env, laptop), signedIn(t, env, phone))
+		}
+	}
+}
+
 // A new password for another admin ends their sessions and reset links; their
 // API keys end only when asked for.
 func TestPasswordChange_SignsTheAdminOutEverywhere(t *testing.T) {
@@ -192,6 +212,8 @@ func TestPasswordReset_SignsTheAdminOutEverywhere(t *testing.T) {
 	}
 }
 
+const dropMeanwhile = `DROP FUNCTION IF EXISTS test_meanwhile CASCADE;`
+
 // meanwhile has the database run a statement in the middle of a request: right
 // after event, for rows that meet condition. It replaces the previous one.
 func meanwhile(t *testing.T, env *testEnv, event, condition, statement string) {
@@ -202,9 +224,8 @@ func meanwhile(t *testing.T, env *testEnv, event, condition, statement string) {
 			t.Fatal(err)
 		}
 	}
-	const drop = `DROP FUNCTION IF EXISTS test_meanwhile CASCADE;`
-	t.Cleanup(func() { exec(drop) })
-	exec(drop + fmt.Sprintf(`
+	t.Cleanup(func() { exec(dropMeanwhile) })
+	exec(dropMeanwhile + fmt.Sprintf(`
 		CREATE FUNCTION test_meanwhile() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN %s; RETURN NULL; END $$;
 		CREATE TRIGGER test_meanwhile AFTER %s FOR EACH ROW WHEN (%s) EXECUTE FUNCTION test_meanwhile()`, statement, event, condition))
 }

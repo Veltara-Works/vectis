@@ -95,6 +95,7 @@ An admin with TOTP enabled needs a code to sign in and to remove TOTP. The steps
 
 - A code works once. Using the code you signed in with for the next step returns 401 `TOTP_INVALID`; wait for the next code. A request refused for another reason, such as a weak password, doesn't use up its code.
 - After 10 wrong codes, further codes are refused with 429 `RATE_LIMITED` until 15 minutes after the first of them. A right code starts the count again. Signing in has a count of its own.
+- If the authenticator app is lost, `vectis admin reset-password --disable-totp` on the server turns TOTP off (Spec E).
 
 ### Session management
 
@@ -234,9 +235,9 @@ A new password signs the admin out everywhere (A.3). A new email address ends un
 | POST | /api/v1/send/batch | Send a batch of messages | session or api-key |
 | GET | /api/v1/messages | List messages (storage API) | session or api-key |
 | GET | /api/v1/messages/{messageID} | Get one message + delivery state | session or api-key |
-| GET | /api/v1/api-keys | List API keys | session |
-| POST | /api/v1/api-keys | Create API key (`name`, `scoped_domain_ids`, `rate_limit`, `expires_in_days`, `totp_code`) | session |
-| DELETE | /api/v1/api-keys/{keyID} | Revoke API key | session |
+| GET | /api/v1/api-keys | List API keys | session or api-key |
+| POST | /api/v1/api-keys | Create API key (`name`, `scoped_domain_ids`, `rate_limit`, `expires_in_days`, `totp_code`) | session or api-key |
+| DELETE | /api/v1/api-keys/{keyID} | Revoke API key | session or api-key |
 
 - **Domain-scoped API keys.** A key created with `scoped_domain_ids` works only on routes about those domains, whatever its owner's role. Platform-wide routes (every super_admin route, `POST /domains`, `GET /admins`) and the owner's account routes (`/auth/sessions`, `/auth/totp*`, logout, SSO disconnect) return 403 `API_KEY_DOMAIN_SCOPE`. It can list and revoke only its owner's keys that are within its own scope.
 - **IP warmup limit (#287).** While a warmup is active (A.13), each message's recipients outside this server are counted against today's limit, all or none. Over the limit, `POST /send` returns 429 `WARMUP_LIMIT` with `Retry-After` (seconds until the daily reset) and the message is not accepted; in `/send/batch` the message's result carries `code: "WARMUP_LIMIT"`. Recipients on domains hosted here don't count. A message that fails to send after being counted is given back. Authenticated SMTP submission (587/465) is held to the same limit by the Postfix policy server: recipients are counted at RCPT and reserved at DATA, and a message over the limit gets `452 4.5.3` (deferred, not bounced).

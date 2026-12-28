@@ -144,6 +144,7 @@ export default function AdminsPage() {
       load()
     } catch (err: unknown) {
       setError(extractError(err, 'Failed to update admin'))
+      load() // TOTP may have been turned on elsewhere: then ask for a code next time
     }
   }
 
@@ -158,6 +159,7 @@ export default function AdminsPage() {
       load()
     } catch (err: unknown) {
       setError(extractError(err, 'Failed to create admin'))
+      load()
     }
   }
 
@@ -172,6 +174,7 @@ export default function AdminsPage() {
       load()
     } catch (err: unknown) {
       setError(extractError(err, 'Failed to delete admin'))
+      load()
     }
   }
 

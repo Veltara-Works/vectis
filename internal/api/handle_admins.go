@@ -364,7 +364,7 @@ func (s *Server) handleUpdateAdmin(w http.ResponseWriter, r *http.Request) {
 		if err := s.sessions.DeleteAllSessions(r.Context(), target.ID); err != nil {
 			s.logger.Error("end sessions for password change failed", "error", err, "admin_id", target.ID)
 			respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR",
-				"Failed to sign the admin out everywhere; the admin was not updated")
+				"Failed to sign the admin out everywhere; the password was not changed")
 			return
 		}
 	}

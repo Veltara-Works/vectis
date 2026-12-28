@@ -205,7 +205,7 @@ func TestIntegration(t *testing.T) {
 		}
 
 		// Delete session.
-		if err := sm.DeleteSession(ctx, session.ID); err != nil {
+		if err := sm.DeleteSession(ctx, token); err != nil {
 			t.Fatalf("delete session: %v", err)
 		}
 
@@ -213,6 +213,9 @@ func TestIntegration(t *testing.T) {
 		_, _, err = sm.ValidateSession(ctx, token)
 		if err == nil {
 			t.Fatal("deleted session should be invalid")
+		}
+		if left, err := sm.ListSessions(ctx, adminID); err != nil || len(left) != len(sessions)-1 {
+			t.Fatalf("list after deleting one of %d: %d (%v)", len(sessions), len(left), err)
 		}
 	})
 

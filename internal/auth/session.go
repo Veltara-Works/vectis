@@ -163,25 +163,14 @@ func (sm *SessionManager) endInValkey(ctx context.Context, tokenHashes ...string
 	return nil
 }
 
-// DeleteSession removes a session from both Valkey and Postgres.
-// Looks up the token_hash from Postgres to remove the Valkey key.
-func (sm *SessionManager) DeleteSession(ctx context.Context, sessionID string) error {
-	// Look up the token_hash from Postgres so we can remove from Valkey.
-	var tokenHash string
-	err := sm.db.QueryRow(ctx, `SELECT token_hash FROM sessions WHERE id = $1`, sessionID).Scan(&tokenHash)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("look up session: %w", err)
-	}
+// DeleteSession ends the session with this raw token. It works without the
+// Postgres row too, which a restored database may lack (see sessionsInValkey).
+func (sm *SessionManager) DeleteSession(ctx context.Context, rawToken string) error {
+	tokenHash := sha256Hash(rawToken)
 	if err := sm.endInValkey(ctx, tokenHash); err != nil {
 		return err
 	}
-
-	// Remove from Postgres.
-	_, err = sm.db.Exec(ctx, `DELETE FROM sessions WHERE id = $1`, sessionID)
-	if err != nil {
+	if _, err := sm.db.Exec(ctx, `DELETE FROM sessions WHERE token_hash = $1`, tokenHash); err != nil {
 		return fmt.Errorf("delete session from postgres: %w", err)
 	}
 	return nil

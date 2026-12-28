@@ -58,6 +58,7 @@ export default function SSOPage() {
       loadScim()
     } catch (err: unknown) {
       setError(extractError(err, 'Failed to generate SCIM token'))
+      load() // TOTP may have been turned on elsewhere: then ask for a code next time
     }
   }
 

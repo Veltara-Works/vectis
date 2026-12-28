@@ -41,6 +41,10 @@ var adminResetPasswordCmd = &cobra.Command{
 the stored hash. If [email] is omitted, uses secrets.yaml's admin_email.
 The admin is signed out everywhere; their API keys keep working.
 
+If the admin has lost their authenticator app too, add --disable-totp. It
+turns two-factor sign-in (TOTP) off, so the new password is enough to sign
+in. They can set it up again on the Admins page.
+
 This is the recovery path for the case where a first install already
 seeded an admin account and the generated password was lost — for
 example when running the installer inside a VPS-provider web terminal
@@ -183,9 +187,12 @@ func runAdminResetPassword(cmd *cobra.Command, args []string) error {
 		os.Exit(1)
 	}
 
-	if _, err := adminRepo.Update(ctx, existing.ID, repository.AdminUpdate{
-		PasswordHash: &hash,
-	}); err != nil {
+	update := repository.AdminUpdate{PasswordHash: &hash}
+	disableTOTP, _ := cmd.Flags().GetBool("disable-totp")
+	if disableTOTP {
+		update.TOTPSecret, update.TOTPEnabled = new(string), new(bool)
+	}
+	if _, err := adminRepo.Update(ctx, existing.ID, update); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error updating admin: %s\n", err)
 		os.Exit(1)
 	}
@@ -193,6 +200,11 @@ func runAdminResetPassword(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(cmd.OutOrStdout(), "admin_email=%s\n", email)
 	fmt.Fprintf(cmd.OutOrStdout(), "admin_password=%s\n", password)
 	fmt.Fprintln(cmd.OutOrStdout(), "# new password — save this before closing your terminal")
+	if disableTOTP {
+		fmt.Fprintln(cmd.OutOrStdout(), "# two-factor sign-in (TOTP) is off — set it up again on the Admins page")
+	} else if existing.TOTPEnabled {
+		fmt.Fprintln(cmd.OutOrStdout(), "# signing in still needs a TOTP code — if the authenticator app is lost, repeat this with --disable-totp")
+	}
 
 	// After the change, unlike in the dashboard: this command is the way back
 	// in, so it has to work even when Valkey doesn't.
@@ -217,6 +229,7 @@ func endAdminSignIns(ctx context.Context, pool *pgxpool.Pool, secrets *config.Ve
 }
 
 func init() {
+	adminResetPasswordCmd.Flags().Bool("disable-totp", false, "also turn off two-factor sign-in (TOTP), for a lost authenticator app")
 	adminCmd.AddCommand(adminInitCmd)
 	adminCmd.AddCommand(adminResetPasswordCmd)
 	RootCmd.AddCommand(adminCmd)

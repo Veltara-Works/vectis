@@ -38,7 +38,7 @@ type AdminCreate struct {
 type AdminUpdate struct {
 	Email        *string
 	PasswordHash *string
-	TOTPSecret   *string
+	TOTPSecret   *string // "" removes it
 	TOTPEnabled  *bool
 	Role         *string
 	OIDCProvider *string
@@ -154,7 +154,7 @@ func (r *AdminRepo) Update(ctx context.Context, id string, input AdminUpdate) (*
 		argIdx++
 	}
 	if input.TOTPSecret != nil {
-		setClauses = append(setClauses, fmt.Sprintf("totp_secret = $%d", argIdx))
+		setClauses = append(setClauses, fmt.Sprintf("totp_secret = NULLIF($%d, '')", argIdx))
 		args = append(args, *input.TOTPSecret)
 		argIdx++
 	}

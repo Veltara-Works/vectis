@@ -70,6 +70,10 @@ func setupTestEnv(t *testing.T) *testEnv {
 	if err := database.RunMigrations(dbCfg.DSN(), logger); err != nil {
 		t.Fatalf("run migrations: %v", err)
 	}
+	// A killed test run leaves the trigger of meanwhile behind.
+	if _, err := pool.Exec(ctx, dropMeanwhile); err != nil {
+		t.Fatalf("drop left-over trigger: %v", err)
+	}
 
 	vk, err := database.NewValkeyClient(database.ValkeyConfig{
 		Host:     envOr("VECTIS_TEST_VK_HOST", "127.0.0.1"),

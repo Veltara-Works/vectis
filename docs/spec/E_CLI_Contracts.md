@@ -489,9 +489,9 @@ Gives an admin a new random password, for when nobody can sign in or receive a r
 
 | Property | Value |
 |----------|-------|
-| **Input** | Optional: the admin's email address (default: `admin_email` in `secrets.yaml`) |
+| **Input** | Optional: the admin's email address (default: `admin_email` in `secrets.yaml`), `--disable-totp` if the authenticator app is lost too |
 | **Output** | `admin_email=…` and `admin_password=…` |
-| **Side effects** | Replaces the password hash in Postgres, cancels unused reset links and ends all of the admin's sessions. API keys keep working. If Valkey can't be reached, the password still changes and a warning says how to end the sessions |
+| **Side effects** | Replaces the password hash in Postgres, cancels unused reset links and ends all of the admin's sessions. `--disable-totp` also turns TOTP off and removes its secret. API keys keep working. If Valkey can't be reached, the password still changes and a warning says how to end the sessions |
 | **Exit code 0** | Password changed |
 | **Exit code 1** | Error (no such admin, database unreachable) |
 

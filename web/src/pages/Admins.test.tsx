@@ -266,6 +266,25 @@ describe('AdminsPage', () => {
       expect(confirm).not.toHaveBeenCalled()
     })
 
+    it('asks for the code next time if TOTP was turned on elsewhere', async () => {
+      actingAdmin(false)
+      const prompt = vi.fn().mockReturnValue('123456')
+      vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
+      vi.stubGlobal('prompt', prompt)
+      render(<AdminsPage />)
+      await screen.findByText('other@test.com')
+      actingAdmin(true)
+      mockApi.deleteAdmin.mockRejectedValueOnce(new Error('TOTP code required for this action'))
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+      await screen.findByText('TOTP code required for this action')
+      expect(prompt).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Add Admin' }))
+      await screen.findByText('Your TOTP code')
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+      await screen.findByText('Admin other@test.com deleted')
+      expect(mockApi.deleteAdmin).toHaveBeenLastCalledWith('42', '123456')
+    })
+
     it('asks for codes as soon as TOTP has been set up on this page', async () => {
       actingAdmin(false)
       mockApi.totpSetup.mockResolvedValue({ provisioning_uri: 'otpauth://totp/test' })

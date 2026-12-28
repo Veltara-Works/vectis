@@ -263,7 +263,7 @@ func (s *Server) completeTOTPLogin(w http.ResponseWriter, r *http.Request, totpS
 	adminID, _, _ := strings.Cut(pending, ":")
 	admin, err := s.admins.GetByID(r.Context(), adminID)
 	if err != nil || admin == nil {
-		respondError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Invalid credentials")
+		respondError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Invalid email or password")
 		return
 	}
 	if pending != totpSessionValue(admin) { // the password was changed in between
@@ -355,10 +355,10 @@ func (s *Server) completeLogin(w http.ResponseWriter, r *http.Request, admin *re
 	// A new password ends all sessions, but not one created just after that by a
 	// sign-in that had already checked the old password.
 	if now, err := s.admins.GetByID(r.Context(), admin.ID); err != nil || now == nil || now.PasswordHash != admin.PasswordHash {
-		if err := s.sessions.DeleteSession(r.Context(), session.ID); err != nil {
+		if err := s.sessions.DeleteSession(r.Context(), token); err != nil {
 			s.logger.Error("end session of a sign-in with an old password failed", "error", err, "admin_id", admin.ID)
 		}
-		respondError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Invalid credentials")
+		respondError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Invalid email or password")
 		return
 	}
 
@@ -531,9 +531,6 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Clear the empty string to NULL in DB for clean state.
-	s.db.Exec(r.Context(), `UPDATE admins SET totp_secret = NULL WHERE id = $1`, adminID)
-
 	s.audit.Log(r.Context(), &adminID, "auth.totp.disable", "admin", &adminID, nil, nil)
 
 	respond(w, r, http.StatusOK, map[string]string{"message": "TOTP disabled successfully"})
@@ -561,9 +558,14 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	sessionID := getSessionID(r.Context())
-	if err := s.sessions.DeleteSession(r.Context(), sessionID); err != nil {
-		s.logger.Error("logout failed", "error", err)
+	if getSessionID(r.Context()) != "" { // an API key has no session to end
+		rawToken, err := s.sessions.VerifyAndExtractToken(extractSignedToken(r))
+		if err == nil {
+			err = s.sessions.DeleteSession(r.Context(), rawToken)
+		}
+		if err != nil {
+			s.logger.Error("logout failed", "error", err)
+		}
 	}
 
 	clearSessionCookie(w)

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import SSOPage from './SSO'
@@ -31,6 +31,7 @@ beforeEach(() => {
   mockApi.listSCIMTokens.mockResolvedValue([])
   vi.spyOn(window, 'confirm').mockReturnValue(true)
 })
+afterEach(() => vi.unstubAllGlobals())
 
 describe('SSOPage', () => {
   it('shows the no-identity state when nothing is linked', async () => {
@@ -154,7 +155,6 @@ describe('SSOPage', () => {
     await screen.findByText('scim_deadbeefcafef00d')
     expect(mockApi.createSCIMToken).toHaveBeenCalledWith({ totp_code: '123456' })
     expect(prompt).toHaveBeenCalledWith(expect.stringMatching(/revokes the current active token.*code from your authenticator app/s))
-    vi.unstubAllGlobals()
   })
 
   it('lists an existing SCIM token and revokes it', async () => {
