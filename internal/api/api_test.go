@@ -483,6 +483,12 @@ func TestMailboxCRUD(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("update mailbox: expected 200, got %d", resp.StatusCode)
 	}
+	for password, want := range map[string]int{"short": 400, "": 400, "Pass5678!": 200} {
+		resp = env.doRequest(t, "PATCH", "/api/v1/mailboxes/"+mboxID, fmt.Sprintf(`{"password":%q}`, password))
+		if errObj, _ := parseBody(t, resp)["error"].(map[string]any); resp.StatusCode != want || (want == 400 && errObj["code"] != "WEAK_PASSWORD") {
+			t.Errorf("set mailbox password %q: got %d %v, want %d", password, resp.StatusCode, errObj["code"], want)
+		}
+	}
 
 	// Duplicate
 	resp = env.doRequest(t, "POST", "/api/v1/mailboxes",

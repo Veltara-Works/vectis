@@ -101,3 +101,20 @@ func TestWarmDummyPasswordHashIdempotent(t *testing.T) {
 		t.Fatalf("warmed dummy hash is not argon2id: %.20q", first)
 	}
 }
+
+// The limits are 8 and 128 characters, whatever their size in bytes.
+func TestValidatePasswordStrength(t *testing.T) {
+	for password, ok := range map[string]bool{
+		"1234567":                false,
+		"12345678":               true,
+		"äöüäöüä":                false,
+		"äöüäöüäö":               true,
+		strings.Repeat("a", 128): true,
+		strings.Repeat("a", 129): false,
+		strings.Repeat("漢", 128): true,
+	} {
+		if err := ValidatePasswordStrength(password); (err == nil) != ok {
+			t.Errorf("%q: %v, want accepted %v", password, err, ok)
+		}
+	}
+}

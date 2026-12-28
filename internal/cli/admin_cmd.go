@@ -105,6 +105,9 @@ func runAdminInit(cmd *cobra.Command, args []string) error {
 			os.Exit(1)
 		}
 		generated = true
+	} else if err := auth.ValidatePasswordStrength(password); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: admin_password in secrets.yaml: %s\n", err)
+		os.Exit(1)
 	}
 
 	hash, err := auth.HashPassword(password)

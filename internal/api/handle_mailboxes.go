@@ -281,6 +281,10 @@ func (s *Server) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 
 	// Hash new password if provided.
 	if req.Password != nil {
+		if err := auth.ValidatePasswordStrength(*req.Password); err != nil {
+			respondError(w, r, http.StatusBadRequest, "WEAK_PASSWORD", err.Error())
+			return
+		}
 		hash, err := auth.HashPassword(*req.Password)
 		if err != nil {
 			s.logger.Error("hash password failed", "error", err)
