@@ -62,12 +62,12 @@ These 25 decisions were made across six review rounds; ADR-026 was added on 2026
 - **Decision (current):** Reuse the cert already issued by Traefik. A `cert-extractor` sidecar parses `acme.json` (Traefik's ACME state), splits the cert + key into PEM files on a shared volume, and signals Postfix + Dovecot via `docker kill --signal=HUP` whenever the cert rotates. The `acme.sh` sidecar is removed entirely.
 - **Consequence:** Single ACME flow (Traefik), single source of cert truth. No risk of HTTP and mail certs drifting. Cert-extractor's Docker-socket access is scoped via ADR-017. Implementation: `internal/engine/templates/docker-compose.yml.tmpl` lines 419-460, `internal/tls/traefik_extract.go`.
 - **History:** Original decision shipped with the v0.0.x architecture; cert-extractor superseded acme.sh before v0.1.0 stable (commit history at `internal/tls/traefik_extract.go`). 2026-05-17 audit (P6-M2) flagged that ADR-009 still documented the removed acme.sh path.
-- **Amendment A (proposed 2026-12-28, #432): your own certificate.**
+- **Amendment A (ratified 2026-12-28, #432): your own certificate.**
   - **Context:** `tls.provider: custom` with `tls.cert_path` and `tls.key_path` has been accepted and documented, but no service ever read those files. Web showed a temporary certificate, and on a new server Dovecot didn't start, because it had none.
   - **Decision:** The cert-extractor runs for `custom` as well. It sees the folders of the two files read-only (for certbot's files that is all of `/etc/letsencrypt`, because `live/` only holds links), checks the pair (readable, key fits, not expired) every 30 s, and copies a new one to the `mail-certs` volume and to `custom/` in the `traefik-acme` volume. Then it makes Postfix, Dovecot and Traefik load it. A certificate that can't work is not copied, so after a bad renewal the server keeps the one it has.
   - **Consequence:** Web and mail always use the same certificate, as with Let's Encrypt, and a renewal only means replacing two files. No new container, network or socket holder. In this mode the extractor's mount of `traefik-acme` is read-write (read-only with Let's Encrypt). The extractor can read whatever else is in those folders, with certbot the keys of the server's other certificates too, but it copies only the configured pair. Traefik's own container definition doesn't change, so an update needn't recreate it.
   - **Alternatives considered:** mounting the operator's folders into Postfix, Dovecot and Traefik (all three would see everything in those folders instead of a copy of the one pair, nothing would load a renewed certificate, and a bad one would only show at the next restart); doing it in the orchestrator (gives the most privileged container the operator's key).
-  - **Status:** Proposed. Not in force until ratified.
+  - **Status:** Ratified 2026-12-28 (Ian).
 
 ### ADR-010: Direct SQL lookups for Postfix/Dovecot
 - **Context:** Postfix/Dovecot need to know about domains, mailboxes, aliases
@@ -149,12 +149,12 @@ These 25 decisions were made across six review rounds; ADR-026 was added on 2026
   - **Consequence:** No new mount or container; the three socket holders are unchanged, and the extractor's socket was already read-write, so its actual capability is the same. The stated reason for it changes.
   - **Alternatives considered:** shipping the host watchdog to customer installs (covers any cause of a stopped container, but adds a moving part and leaves the restart policy broken); `docker update --restart` after each HUP (untested, and works around the cause instead of removing it).
   - **Status:** Ratified 2026-11-02 (Ian).
-- **Amendment B (proposed 2026-12-28, #432): the cert-extractor also restarts Traefik.**
+- **Amendment B (ratified 2026-12-28, #432): the cert-extractor also restarts Traefik.**
   - **Context:** With `tls.provider: custom` (ADR-009, Amendment A) web has to load a new certificate too. Traefik doesn't notice a changed certificate file, and it can't see a changed settings file either, because that is mounted as a single file. Only a restart helps.
   - **Decision:** With an own certificate, and only when it changes, the cert-extractor runs `docker restart vectis-traefik` besides the two reloads.
   - **Consequence:** The three socket holders stay the same, and so does what the extractor could do with its read-write socket; what it does do grows by one command. With Let's Encrypt nothing changes. Web connections drop for about a second when the certificate is replaced.
   - **Alternatives considered:** asking the orchestrator to restart Traefik (the extractor would need the orchestrator's network and its token, which exposes more than the socket it already has); mounting Traefik's settings as a folder, so that it sees changes (an update doesn't recreate Traefik, so installed servers wouldn't get it).
-  - **Status:** Proposed. Not in force until ratified.
+  - **Status:** Ratified 2026-12-28 (Ian).
 
 ### ADR-018: Four named container networks
 - **Context:** Need network isolation between service groups
