@@ -127,6 +127,16 @@ func (s *Server) handleUnsuspendMailbox(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// The count first: a message in between would suspend the mailbox again. With
+	// an API key the count stays, so that the hourly limit holds for a key too.
+	countReset := false
+	if getAPIKeyID(r.Context()) == "" && s.abuseDetector != nil {
+		err := s.abuseDetector.ResetMailbox(r.Context(), mailboxID)
+		if err != nil {
+			s.logger.Error("reset sending count failed", "error", err, "mailbox_id", mailboxID)
+		}
+		countReset = err == nil
+	}
 	if err := s.abuseEvents.UnsuspendMailbox(r.Context(), mailboxID); err != nil {
 		s.logger.Error("unsuspend mailbox failed", "error", err)
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to unsuspend mailbox")
@@ -140,5 +150,5 @@ func (s *Server) handleUnsuspendMailbox(w http.ResponseWriter, r *http.Request) 
 	ip := clientIP(r)
 	s.audit.Log(r.Context(), &adminID, "abuse.unsuspend", "mailbox", &mailboxID, nil, &ip)
 
-	respond(w, r, http.StatusOK, map[string]string{"message": "Mailbox sending unsuspended"})
+	respond(w, r, http.StatusOK, map[string]any{"message": "Mailbox sending unsuspended", "count_reset": countReset})
 }

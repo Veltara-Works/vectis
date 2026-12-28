@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
+	"github.com/valkey-io/valkey-go"
 
 	"github.com/Veltara-Works/vectis/internal/config"
 	"github.com/Veltara-Works/vectis/internal/database"
@@ -293,14 +294,20 @@ const composePostgresHost = "postgres"
 // a container there is no docker binary, so the service name is kept; a custom
 // database host is never touched.
 func cliDBHost(configured string) string {
-	if configured != composePostgresHost {
+	return cliServiceHost(configured, composePostgresHost)
+}
+
+// cliServiceHost is cliDBHost for any compose service; its container is named
+// vectis-<service>.
+func cliServiceHost(configured, service string) string {
+	if configured != service {
 		return configured
 	}
 	// Bounded: callers' database timeouts only start after this returns.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "docker", "inspect", "--format",
-		"{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", "vectis-postgres").Output()
+		"{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", "vectis-"+service).Output()
 	if err != nil {
 		return configured
 	}
@@ -308,6 +315,14 @@ func cliDBHost(configured string) string {
 		return ips[0]
 	}
 	return configured
+}
+
+// cliValkey connects to Valkey, which holds the admin sessions and the sending
+// counts. The caller closes the client.
+func cliValkey(secrets *config.VectisSecrets, logger *slog.Logger) (valkey.Client, error) {
+	return database.NewValkeyClient(database.ValkeyConfig{
+		Host: cliServiceHost(secrets.Valkey.Host, "valkey"), Port: secrets.Valkey.Port, Password: secrets.Valkey.Password,
+	}, logger)
 }
 
 // connectDB creates a DB pool from secrets.yaml and returns it with a cleanup function.

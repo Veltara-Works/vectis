@@ -314,7 +314,7 @@ export const api = {
   suspendMailboxSend: (id: string, reason?: string) =>
     request<{ message: string }>('POST', `/abuse/mailboxes/${id}/suspend`, { reason: reason || '' }),
   resumeMailboxSend: (id: string) =>
-    request<{ message: string }>('POST', `/abuse/mailboxes/${id}/unsuspend`, {}),
+    request<{ message: string; count_reset: boolean }>('POST', `/abuse/mailboxes/${id}/unsuspend`, {}),
 
   // Aliases
   listAliases: (domainId: string) =>

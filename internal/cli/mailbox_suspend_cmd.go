@@ -7,6 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Veltara-Works/vectis/internal/config"
+	"github.com/Veltara-Works/vectis/internal/logging"
+	"github.com/Veltara-Works/vectis/internal/mail"
 	"github.com/Veltara-Works/vectis/internal/repository"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
@@ -96,18 +99,30 @@ func runMailboxSuspendSend(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+func resetSendingCount(ctx context.Context, secrets *config.VectisSecrets, mailboxID string) error {
+	logger := logging.NewLogger("warn")
+	vk, err := cliValkey(secrets, logger)
+	if err != nil {
+		return err
+	}
+	defer vk.Close()
+	return mail.NewAbuseDetector(vk, mail.DefaultAbuseConfig(), logger).ResetMailbox(ctx, mailboxID)
+}
+
 func runMailboxResumeSend(cmd *cobra.Command, args []string) error {
 	if mailboxResumeEmail == "" {
 		fmt.Fprintln(cmd.ErrOrStderr(), "Error: --email is required")
 		os.Exit(2)
 	}
 
-	pool, _, cleanup := connectDB(cmd)
+	pool, secrets, cleanup := connectDB(cmd)
 	defer cleanup()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	mbox := resolveMailboxByEmail(cmd, ctx, pool, mailboxResumeEmail)
+	// The count first: a message in between would suspend the mailbox again.
+	resetErr := resetSendingCount(ctx, secrets, mbox.ID)
 	abuse := repository.NewAbuseRepo(pool)
 	if err := abuse.UnsuspendMailbox(ctx, mbox.ID); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
@@ -118,6 +133,10 @@ func runMailboxResumeSend(cmd *cobra.Command, args []string) error {
 		map[string]string{"source": "cli"}, &action)
 
 	fmt.Fprintf(cmd.OutOrStdout(), "Mailbox %s sending re-enabled.\n", mailboxResumeEmail)
+	if resetErr != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not reset the mailbox's sending count: %s\n", resetErr)
+		fmt.Fprintln(cmd.ErrOrStderr(), "If it was suspended for sending too much, it may be suspended again until the next full hour.")
+	}
 	return nil
 }
 

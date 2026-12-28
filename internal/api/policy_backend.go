@@ -49,11 +49,11 @@ func (b policyBackend) IsMailboxSuspended(ctx context.Context, mailboxID string)
 	return b.s.abuseEvents.IsMailboxSuspended(ctx, mailboxID)
 }
 
-func (b policyBackend) CheckAndRecord(ctx context.Context, mailboxID, domainID string) (bool, string, int64, error) {
+func (b policyBackend) CheckAndRecord(ctx context.Context, mailboxID, domainID string, recipients int) (bool, string, int64, error) {
 	if b.s.abuseDetector == nil {
 		return true, "", 0, nil
 	}
-	res, err := b.s.abuseDetector.CheckAndRecord(ctx, mailboxID, domainID)
+	res, err := b.s.abuseDetector.CheckAndRecordN(ctx, mailboxID, domainID, recipients)
 	if err != nil {
 		return true, "", 0, err
 	}
@@ -171,6 +171,9 @@ func (s *Server) StartPolicyServer() {
 			s.logger.Error("unknown postfix.sender_check, using report", "value", s.cfg.Postfix.SenderCheck)
 		}
 		cfg.SenderCheck = mode
+	}
+	if s.abuseDetector != nil {
+		cfg.MaxRecipients = s.abuseDetector.MailboxLimit()
 	}
 	if s.warmupManager != nil {
 		cfg.Warmup = policyWarmup{s: s}
