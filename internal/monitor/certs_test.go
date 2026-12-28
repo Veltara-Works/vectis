@@ -3,10 +3,14 @@ package monitor
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Veltara-Works/vectis/internal/config"
 	"github.com/Veltara-Works/vectis/internal/repository"
 	vectistls "github.com/Veltara-Works/vectis/internal/tls"
 )
@@ -231,6 +235,52 @@ func TestSendRepeats(t *testing.T) {
 	if n := count("queue", "WARN", time.Minute, time.Hour); n != 4 {
 		t.Errorf("other warnings: %d in an hour, want one every 15 minutes (4)", n)
 	}
+}
+
+// A certificate warning whose email failed isn't put off for a day.
+func TestUndelivered(t *testing.T) {
+	mailServer, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := mailServer.Addr().String()
+	mailServer.Close() // nobody answers
+
+	store := &memAlerts{now: time.Now}
+	a := &Alerter{alerts: store, logger: mustLogger(),
+		emailCfg: config.AlertEmailConfig{Enabled: true, SMTPHost: addr, Recipients: []string{"admin@example.com"}}}
+	send := func(what, service string, after time.Duration, want bool) {
+		t.Helper()
+		for i := range store.rows {
+			store.rows[i].SentAt = store.rows[i].SentAt.Add(-after)
+		}
+		if got := a.Send(t.Context(), "WARN", service, "x"); got != want {
+			t.Errorf("%s: sent %v, want %v", what, got, want)
+		}
+	}
+	send("certificate", "tls", 0, true)
+	send("five minutes later", "tls", 5*time.Minute, false)
+	send("an hour later", "tls", time.Hour, true)
+	send("two hours later", "tls", time.Hour, true)
+	if open := store.open(); len(open) != 0 {
+		t.Errorf("still counts as sent: %v", open)
+	}
+	send("other warning", "queue", 0, true)
+	if open := store.open(); len(open) != 1 {
+		t.Errorf("other warnings are not affected, open: %v", open)
+	}
+
+	a.emailCfg.Enabled = false // the api sends the email itself and reports back
+	send("without email alerts", "tls", 24*time.Hour, true)
+	a.Undelivered(t.Context(), "tls")
+	send("an hour later", "tls", time.Hour, true)
+	send("this time it worked", "tls", time.Hour, false)
+
+	hook := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer hook.Close()
+	a.emailCfg.Enabled, a.webhookCfg = true, config.AlertWebhookConfig{Enabled: true, URL: hook.URL}
+	send("a day later, also through the webhook", "tls", 24*time.Hour, true)
+	send("the webhook got it, though the email failed", "tls", time.Hour, false)
 }
 
 func TestCovers(t *testing.T) {

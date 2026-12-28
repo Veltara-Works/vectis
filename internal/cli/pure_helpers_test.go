@@ -67,8 +67,6 @@ func TestValidateConfig_FieldRules(t *testing.T) {
 		{"empty tls provider", func(c *config.VectisConfig) { c.TLS.Provider = "" }, "tls.provider"},
 		{"unknown tls provider", func(c *config.VectisConfig) { c.TLS.Provider = "bogus" }, "tls.provider"},
 		{"letsencrypt without email", func(c *config.VectisConfig) { c.TLS = config.TLSConfig{Provider: "letsencrypt"} }, "tls.email"},
-		{"custom without cert", func(c *config.VectisConfig) { c.TLS = config.TLSConfig{Provider: "custom", KeyPath: "/k"} }, "tls.cert_path"},
-		{"custom without key", func(c *config.VectisConfig) { c.TLS = config.TLSConfig{Provider: "custom", CertPath: "/c"} }, "tls.key_path"},
 		{"bad resources profile", func(c *config.VectisConfig) { c.Resources.Profile = "huge" }, "resources.profile"},
 		{"bad clamav profile", func(c *config.VectisConfig) { c.ClamAV.Profile = "huge" }, "clamav.profile"},
 		{"zero spam threshold", func(c *config.VectisConfig) { c.Rspamd.SpamThreshold = 0 }, "rspamd.spam_threshold"},

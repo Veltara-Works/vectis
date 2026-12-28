@@ -133,10 +133,13 @@ reason is usually in the log of the web server:
 A common cause is that port 80 can't be reached from the internet, or that
 %s no longer points to this server.`, n.hostname)
 	if ownCertificate {
-		help = `This server uses your own certificate: put the renewed files in the place of
-the old ones (tls.cert_path and tls.key_path in config.yaml). The server loads
-them within a minute. To check them:
-  sudo vectis config validate`
+		help = `This server uses your own certificate (tls.cert_path and tls.key_path in
+config.yaml). To see if something is wrong with these two files:
+  sudo vectis config validate
+
+To renew the certificate, put the new files in the place of the old ones. The
+server loads them within a minute. If it doesn't:
+  sudo docker restart vectis-cert-extractor`
 	}
 	msg := &Message{
 		From:    n.from(),

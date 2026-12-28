@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/Veltara-Works/vectis/internal/config"
 )
 
@@ -113,7 +115,21 @@ func TestCheckOwnCert(t *testing.T) {
 		check("warnings", warns, c.warn)
 	}
 
-	cfg := validConfig() // Let's Encrypt
+	// An expired certificate stops a switch to it, but no other change later on.
+	cfg := validConfig()
+	cfg.Hostname, cfg.TLS = host, config.TLSConfig{Provider: "custom", CertPath: at("tls", "expired.pem"), KeyPath: goodKey}
+	cmd, stderr := &cobra.Command{}, &strings.Builder{}
+	cmd.Flags().String("config-dir", dir, "")
+	cmd.SetErr(stderr)
+	if errs := blockingCertErrors(cmd, &cfg); len(errs) != 1 || stderr.Len() != 0 {
+		t.Errorf("not in use yet: %v, printed %q", errs, stderr)
+	}
+	put("services:\n  cert-extractor:\n    command: [--cert, /host"+cfg.TLS.CertPath+", --key, /host"+goodKey+"]\n", composeRelPath)
+	if errs := blockingCertErrors(cmd, &cfg); errs != nil || !strings.HasPrefix(stderr.String(), "Warning: tls.cert_path: the certificate expired on ") {
+		t.Errorf("in use: %v, printed %q", errs, stderr)
+	}
+
+	cfg = validConfig() // Let's Encrypt
 	cfg.TLS.CertPath = "/none"
 	if errs, warns := checkOwnCert(&cfg, now); errs != nil || warns != nil {
 		t.Errorf("Let's Encrypt: %v, %v", errs, warns)

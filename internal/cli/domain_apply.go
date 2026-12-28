@@ -13,6 +13,7 @@ import (
 
 	"github.com/Veltara-Works/vectis/internal/config"
 	"github.com/Veltara-Works/vectis/internal/engine"
+	"github.com/Veltara-Works/vectis/internal/orchestrator"
 	"github.com/Veltara-Works/vectis/internal/repository"
 	"github.com/Veltara-Works/vectis/internal/version"
 )
@@ -42,40 +43,42 @@ func readDomainData(ctx context.Context, pool *pgxpool.Pool) (domainData, error)
 // way, so an error says how to finish.
 func applyDomainChange(ctx context.Context, cmd *cobra.Command, pool *pgxpool.Pool, before domainData) error {
 	configDir, _ := cmd.Flags().GetString("config-dir")
-	finish := func(err error) error {
-		return fmt.Errorf("%w. To finish, run: sudo vectis config apply", err)
+	finish := func(when string, err error) error {
+		live, _ := os.ReadFile(filepath.Join(configDir, composeRelPath))
+		return fmt.Errorf("%w. %s, %s", err, when, howToFinish(version.Version, engine.ComposeImageTag(live)))
 	}
+	const now, later = "To finish", "When that is over"
 
 	// Config apply and updates write these files too.
 	unlock, err := lockConfigApply(configDir)
 	if err != nil {
-		return finish(err)
+		return finish(later, err)
 	}
 	defer unlock()
 	res, err := reserveOrchestrator(cmd)
 	if err != nil {
-		return finish(err)
+		return finish(later, err)
 	}
 	defer res.release()
 
 	live, err := os.ReadFile(filepath.Join(configDir, composeRelPath))
 	if err != nil {
-		return finish(fmt.Errorf("read live compose: %w", err))
+		return finish(now, fmt.Errorf("read live compose: %w", err))
 	}
 	if running := engine.ComposeImageTag(live); running != version.Version {
-		return fmt.Errorf("this CLI is %s, but the server runs %s. To finish, run: sudo vectis update apply", version.Version, running)
+		return finish(now, fmt.Errorf("this command is %s, but the server runs %s", version.Version, running))
 	}
 	cfg, secrets, err := config.LoadAll(configDir)
 	if err != nil {
-		return finish(err)
+		return finish(now, err)
 	}
 	after, err := readDomainData(ctx, pool)
 	if err != nil {
-		return finish(err)
+		return finish(now, err)
 	}
 	diffs, err := writeDomainChange(defaultOutputDir, cfg, secrets, before, after)
 	if err != nil {
-		return finish(err)
+		return finish(now, err)
 	}
 	for _, r := range engine.ExecuteActions(engine.DetermineActions(diffs)) {
 		if !r.Success {
@@ -84,6 +87,21 @@ func applyDomainChange(ctx context.Context, cmd *cobra.Command, pool *pgxpool.Po
 		}
 	}
 	return nil
+}
+
+// howToFinish says how to write the files later: they have to come from the release
+// the server runs, which this command isn't always of.
+func howToFinish(cli, running string) string {
+	order, err := orchestrator.CompareReleaseTags(cli, running)
+	switch {
+	case cli == running || running == "":
+		return "run: sudo vectis config apply"
+	case err == nil && order < 0 && !strings.Contains(running, "-rc"):
+		// As after an update from the dashboard. It gets the latest stable release.
+		return "run: sudo vectis update self && sudo vectis config apply"
+	default: // for one, after a rollback; the server's own api can write them
+		return `click "Reload Config" on the dashboard; mail and web restart briefly`
+	}
 }
 
 // writeDomainChange writes the generated files that differ between before and

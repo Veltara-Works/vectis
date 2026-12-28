@@ -227,15 +227,19 @@ func (w *customWatcher) inUse(hash string) bool {
 	return err == nil && string(loaded) == hash
 }
 
-// writePair writes the files the services read. See Extract for why not as one.
+// writePair writes the files the services read. See Extract for why not as one. It
+// stops at the first error, so a full disk leaves the old pair as it is.
 func writePair(dir string, p *Pair) error {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
-	return errors.Join(
-		writeAtomic(filepath.Join(dir, "fullchain.pem"), p.Cert, 0o644),
-		writeAtomic(filepath.Join(dir, "cert.pem"), p.Cert, 0o644),
-		writeAtomic(filepath.Join(dir, "privkey.pem"), p.Key, 0o600))
+	if err := writeAtomic(filepath.Join(dir, "fullchain.pem"), p.Cert, 0o644); err != nil {
+		return err
+	}
+	if err := writeAtomic(filepath.Join(dir, "cert.pem"), p.Cert, 0o644); err != nil {
+		return err
+	}
+	return writeAtomic(filepath.Join(dir, "privkey.pem"), p.Key, 0o600)
 }
 
 // loadInContainer makes a service load the certificate it finds on disk. Traefik

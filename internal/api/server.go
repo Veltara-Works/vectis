@@ -520,6 +520,9 @@ func (s *Server) StartMonitor() {
 			go func() {
 				if err := s.notifications.SendCertWarning(s.secrets.API.AdminEmail, message, s.tlsProvider() == "custom"); err != nil {
 					s.logger.Error("send certificate warning", "error", err)
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					s.alerter.Undelivered(ctx, "tls")
 				}
 			}()
 		})

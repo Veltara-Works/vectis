@@ -204,6 +204,8 @@ func runValidate(cmd *cobra.Command, args []string) error {
 	// Run semantic validation on the loaded configuration.
 	var errs []validateError
 	errs = append(errs, validateConfig(cfg)...)
+	certErrs, _ := checkOwnCert(cfg, time.Now())
+	errs = append(errs, certErrs...)
 	errs = append(errs, validateSecrets(secrets)...)
 	warns := validateWarnings(cfg, secrets)
 
@@ -261,9 +263,7 @@ func validateConfig(cfg *config.VectisConfig) []validateError {
 				Message: "required when tls.provider is letsencrypt",
 			})
 		}
-	case "custom":
-		certErrs, _ := checkOwnCert(cfg, time.Now())
-		errs = append(errs, certErrs...)
+	case "custom": // see checkOwnCert
 	case "":
 		errs = append(errs, validateError{
 			Field:   "tls.provider",
@@ -516,6 +516,7 @@ func runDiff(cmd *cobra.Command, args []string) error {
 	// Validate config.
 	var valErrs []validateError
 	valErrs = append(valErrs, validateConfig(cfg)...)
+	valErrs = append(valErrs, blockingCertErrors(cmd, cfg)...)
 	valErrs = append(valErrs, validateSecrets(secrets)...)
 	if len(valErrs) > 0 {
 		if jsonOutput {
@@ -676,6 +677,7 @@ func runApply(cmd *cobra.Command, args []string) error {
 	// Validate config.
 	var valErrs []validateError
 	valErrs = append(valErrs, validateConfig(cfg)...)
+	valErrs = append(valErrs, blockingCertErrors(cmd, cfg)...)
 	valErrs = append(valErrs, validateSecrets(secrets)...)
 	if len(valErrs) > 0 {
 		if jsonOutput {

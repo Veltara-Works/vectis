@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Veltara-Works/vectis/internal/config"
+	"github.com/Veltara-Works/vectis/internal/engine"
 	vectistls "github.com/Veltara-Works/vectis/internal/tls"
 )
 
@@ -80,6 +81,26 @@ func checkOwnCert(cfg *config.VectisConfig, now time.Time) (errs, warns []valida
 		warns = append(warns, validateError{certField, "the file holds only the server's own certificate. If you were given intermediate certificates, add them below it: many mail apps need them"})
 	}
 	return errs, warns
+}
+
+// blockingCertErrors returns the problems with the files of tls.provider custom that
+// stop `config diff` and `config apply`. Once the server uses these files, none
+// does: it keeps the certificate it has, and other changes needn't wait for a new
+// one. The problems are printed as warnings then.
+func blockingCertErrors(cmd *cobra.Command, cfg *config.VectisConfig) []validateError {
+	errs, _ := checkOwnCert(cfg, time.Now())
+	if len(errs) == 0 {
+		return nil
+	}
+	configDir, _ := cmd.Flags().GetString("config-dir")
+	live, err := os.ReadFile(filepath.Join(configDir, composeRelPath))
+	if err != nil || !engine.ComposeUsesCert(live, cfg.TLS) {
+		return errs
+	}
+	for _, e := range errs {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s: %s. The server keeps the certificate it has.\n", e.Field, e.Message)
+	}
+	return nil
 }
 
 // ownCertPathProblem says why the cert-extractor container couldn't read a file,

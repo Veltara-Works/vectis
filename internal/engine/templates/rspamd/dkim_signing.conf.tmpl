@@ -16,7 +16,8 @@ allow_username_mismatch = true;
 # so mail from a hosted news.example.com stays unsigned when example.com isn't
 # hosted here. This signs with
 #   1. the closest hosted domain: news.example.com itself, or example.com for a
-#      name that isn't hosted, such as the server's own hostname;
+#      name that isn't hosted, such as the server's own hostname. Someone at
+#      shop.example.com doesn't get the key of news.example.com;
 #   2. the registered domain as well, if it is hosted: the signature rspamd would
 #      have made. It keeps mail valid while the subdomain's record isn't
 #      published yet.
@@ -50,7 +51,10 @@ return function(task)
   elseif user then
     owner = string.match(user, '.*@(.*)') or ''
   end
-  if owner and util.get_tld(string.lower(owner)) ~= registered then return nil end
+  if owner then
+    owner = string.lower(owner)
+    if util.get_tld(owner) ~= registered then return nil end
+  end
 
   -- The domain blocks above, read once per worker.
   local hosted = rspamd_plugins.vectis_dkim_domains
@@ -66,7 +70,10 @@ return function(task)
   end
   local closest = from
   while closest and not hosted[closest] do closest = string.match(closest, '%.(.+)') end
-  if closest then add(closest) end
+  local function within(name, parent)
+    return name == parent or string.sub(name, -#parent - 1) == '.' .. parent
+  end
+  if closest and (not owner or within(owner, closest)) then add(closest) end
   if closest ~= registered then add(registered) end
   if keys[1] then return keys end
 end

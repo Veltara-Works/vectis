@@ -157,6 +157,10 @@ func (a *Alerter) EmailReady() bool {
 	return a.emailCfg.Enabled && a.emailCfg.SMTPHost != "" && len(a.emailCfg.Recipients) > 0
 }
 
+func (a *Alerter) webhookReady() bool {
+	return a.webhookCfg.Enabled && a.webhookCfg.URL != ""
+}
+
 // Send dispatches an alert through configured channels and reports whether it
 // did. An alert that keeps firing is repeated only as often as repeatAfter says.
 func (a *Alerter) Send(ctx context.Context, severity, service, message string) bool {
@@ -181,12 +185,13 @@ func (a *Alerter) Send(ctx context.Context, severity, service, message string) b
 	suggestedAction := suggestAction(service)
 
 	// Send via email.
-	if a.EmailReady() {
-		a.sendEmail(severity, service, message, suggestedAction)
+	if a.EmailReady() && !a.sendEmail(severity, service, message, suggestedAction) &&
+		repeatAfter(service, severity) > dedupWindow {
+		a.Undelivered(ctx, service)
 	}
 
 	// Send via webhook.
-	if a.webhookCfg.Enabled && a.webhookCfg.URL != "" {
+	if a.webhookReady() {
 		a.sendWebhook(ctx, severity, service, message, suggestedAction)
 	}
 
@@ -196,6 +201,20 @@ func (a *Alerter) Send(ctx context.Context, severity, service, message string) b
 		"message", message,
 	)
 	return true
+}
+
+// Undelivered notes that the email about a service could not be sent. An alert that
+// repeats once a day is then sent again at one of the next checks instead, unless
+// it reached somebody through the webhook.
+func (a *Alerter) Undelivered(ctx context.Context, service string) {
+	if a.webhookReady() {
+		return
+	}
+	for _, key := range serviceResolveKeys(service) {
+		if _, err := a.alerts.Resolve(ctx, key); err != nil {
+			a.logger.Error("failed to close an alert that was not delivered", "dedup_key", key, "error", err)
+		}
+	}
 }
 
 // Resolve marks an alert condition as resolved and sends a recovery
@@ -244,7 +263,7 @@ func (a *Alerter) resolve(ctx context.Context, dedupKey string, notify bool) {
 		a.sendEmail("INFO", service, recoveryMsg, "No action required.")
 	}
 
-	if a.webhookCfg.Enabled && a.webhookCfg.URL != "" {
+	if a.webhookReady() {
 		a.sendWebhook(ctx, "INFO", service, recoveryMsg, "No action required.")
 	}
 
@@ -274,7 +293,8 @@ func (a *Alerter) ResolveServiceExcept(ctx context.Context, service, keepSeverit
 
 // sendEmail sends an alert to alerts.email.smtp_host (normally the bundled
 // Postfix's internal listener, vectis-postfix:10587).
-func (a *Alerter) sendEmail(severity, service, message, suggestedAction string) {
+// sendEmail reports whether the mail server took the email.
+func (a *Alerter) sendEmail(severity, service, message, suggestedAction string) bool {
 	from := fmt.Sprintf("vectis@%s", a.hostname)
 	subject := fmt.Sprintf("[Vectis %s] %s — %s", severity, service, a.hostname)
 
@@ -299,7 +319,9 @@ func (a *Alerter) sendEmail(severity, service, message, suggestedAction string) 
 			"error", err,
 			"recipients", a.emailCfg.Recipients,
 		)
+		return false
 	}
+	return true
 }
 
 // sendMailWithTimeout is a deadline-bounded replacement for smtp.SendMail (which

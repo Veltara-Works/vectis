@@ -54,7 +54,7 @@
 ### NOT included in backups (manual recovery required)
 - **`/etc/vectis/secrets.yaml`** — contains DB passwords, API secret, orchestrator token, backup encryption key. Must be backed up separately via secure out-of-band mechanism (e.g., encrypted vault, password manager).
 - **Docker images** — pulled from GHCR on install; not backed up.
-- **TLS certificates** — re-provisioned automatically by Traefik (ACME) on startup; the `cert-extractor` sidecar then splits Traefik's `acme.json` into mail-stack PEM files and HUPs Postfix/Dovecot on rotation. No backup of cert material is needed; both certificate chains rebuild from a clean ACME challenge. With your own certificate (`tls.provider: custom`) keep a copy of its files (`tls.cert_path`, `tls.key_path`): backups don't include them, and `vectis install` stops without them.
+- **TLS certificates** — re-provisioned automatically by Traefik (ACME) on startup; the `cert-extractor` sidecar then splits Traefik's `acme.json` into mail-stack PEM files and HUPs Postfix/Dovecot on rotation. No backup of cert material is needed; both certificate chains rebuild from a clean ACME challenge. With your own certificate (`tls.provider: custom`) keep a copy of its files (`tls.cert_path`, `tls.key_path`): `vectis install` stops without them, so you need them before you can restore. Backups contain them only if they are in `/etc/vectis`. A restore then brings back the files from the day of the backup: put newer ones in their place again.
 - **Fail2ban state** — jail state is ephemeral; rebuilds on restart.
 
 ---

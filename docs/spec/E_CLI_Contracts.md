@@ -226,6 +226,8 @@ Configuration validation failed:
 | **Error** | The certificate has expired or isn't valid yet |
 | **Warning** | The certificate isn't for `hostname` (web then answers with a temporary one), expires within 14 days, or has no intermediate certificates below it |
 
+Once the server uses these two files, `config diff` and `config apply` print an error as a warning on stderr and go on: the server keeps the certificate it has, and other changes needn't wait for a new one.
+
 ---
 
 ### vectis config diff
@@ -438,7 +440,7 @@ Backup saved: /var/vectis/backups/vectis-20260328-120000.tar.gz (2.4 GB)
 |----------|-------|
 | **Input** | `--name example.com` (required). Optional: `--max-mailboxes 50`, `--no-dkim`. (`--spam-threshold` was removed in v0.1.50 and exits 2 with guidance: the per-domain override is now a Pro setting made through the API or admin UI.) |
 | **Output** | Domain created; DKIM DNS record to add; deliverability reminder |
-| **Side effects** | Inserts domain in Postgres; generates DKIM keys; adds the domain to Rspamd's signing config and reloads Rspamd. If that last step fails (say, an update is running), the domain is added all the same and a warning on stderr says how to finish |
+| **Side effects** | Inserts domain in Postgres; generates DKIM keys; adds the domain to Rspamd's signing config and reloads Rspamd. If that last step fails (say, an update is running, or this command and the server are of different releases), the domain is added all the same and a warning on stderr says how to finish. The files it rewrites follow the current `config.yaml`, so an edit there that hasn't been applied yet can already take effect in them |
 | **Exit code 0** | Domain added |
 | **Exit code 1** | Error (domain already exists, invalid name, etc.) |
 

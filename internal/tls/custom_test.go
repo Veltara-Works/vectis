@@ -95,7 +95,7 @@ func TestReadPair(t *testing.T) {
 			t.Errorf("%s: problem with the key = %v", name, got)
 		}
 	}
-	if _, err := ReadPair(filepath.Join(dir, "c"), filepath.Join(dir, "none")); !errors.Is(err, fs.ErrNotExist) || !errors.As(err, &KeyError{}) {
+	if _, err := ReadPair(write(t, filepath.Join(dir, "c"), cert), filepath.Join(dir, "none")); !errors.Is(err, fs.ErrNotExist) || !errors.As(err, &KeyError{}) {
 		t.Errorf("missing key: %v", err)
 	}
 }
@@ -202,4 +202,18 @@ func TestWatchCustom(t *testing.T) {
 	w = start()
 	expect("back from another provider", pass(2), []string{"p", "d", "t"})
 	served("back from another provider", cert2, key2)
+}
+
+func TestWritePairStopsAtTheFirstError(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "privkey.pem"), "old key")
+	if err := os.MkdirAll(filepath.Join(dir, "fullchain.pem", "in the way"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePair(dir, &Pair{Cert: []byte("new certificate"), Key: []byte("new key")}); err == nil {
+		t.Error("no error")
+	}
+	if key, _ := os.ReadFile(filepath.Join(dir, "privkey.pem")); string(key) != "old key" {
+		t.Error("the key was replaced, but not its certificate")
+	}
 }

@@ -110,3 +110,22 @@ func TestWriteDomainChange(t *testing.T) {
 		})
 	}
 }
+
+func TestHowToFinish(t *testing.T) {
+	const same, older, newer = "run: sudo vectis config apply", "run: sudo vectis update self && sudo vectis config apply",
+		`click "Reload Config" on the dashboard; mail and web restart briefly`
+	for _, c := range []struct{ cli, running, want string }{
+		{"v0.1.72", "v0.1.72", same},
+		{"dev", "dev", same},
+		{"v0.1.72", "", same}, // compose file not readable
+		{"v0.1.72", "v0.1.73", older},
+		{"v0.1.73-rc1", "v0.1.73", older},
+		{"v0.1.73", "v0.1.72", newer},
+		{"v0.1.72", "v0.1.73-rc1", newer}, // update self has no release candidates
+		{"dev", "v0.1.72", newer},
+	} {
+		if got := howToFinish(c.cli, c.running); got != c.want {
+			t.Errorf("command %s, server %s: got %q, want %q", c.cli, c.running, got, c.want)
+		}
+	}
+}
