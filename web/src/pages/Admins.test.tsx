@@ -89,6 +89,41 @@ describe('AdminsPage', () => {
     })
   })
 
+  const editPassword = async (admin: { id: string; email: string }) => {
+    const row = { ...admin, role: 'admin', totp_enabled: false, created_at: '2026-01-01' }
+    mockApi.listAdmins.mockResolvedValue([row])
+    const { container } = render(<AdminsPage />)
+    await waitFor(() => expect(screen.getByText(admin.email)).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /^Edit$/ }))
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+    fireEvent.change(container.querySelector('input[placeholder*="Leave blank"]')!, { target: { value: 'brand-new-password-123' } })
+    return row
+  }
+
+  it('revokes the API keys along with a new password only when asked to', async () => {
+    const row = await editPassword({ id: '42', email: 'other@test.com' })
+    mockApi.updateAdmin.mockResolvedValue({ ...row, revoked_api_keys: 2 })
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /revoke all API keys/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }))
+
+    await waitFor(() => {
+      expect(mockApi.updateAdmin).toHaveBeenCalledWith('42', { password: 'brand-new-password-123', revoke_api_keys: true })
+    })
+    expect(await screen.findByText(/signed out everywhere\. API keys revoked: 2\./)).toBeInTheDocument()
+  })
+
+  it('says that you stay signed in here when you change your own password', async () => {
+    const row = await editPassword({ id: 'self', email: 'me@test.com' })
+    mockApi.updateAdmin.mockResolvedValue(row)
+    expect(screen.getByText(/signs you out everywhere except here/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }))
+
+    expect(await screen.findByText(/You stay signed in here/)).toBeInTheDocument()
+    expect(mockApi.updateAdmin).toHaveBeenCalledWith('self', { password: 'brand-new-password-123' })
+  })
+
   it('generates a password and puts it in the field', async () => {
     mockApi.listAdmins.mockResolvedValue([
       { id: '42', email: 'admin@test.com', role: 'admin', totp_enabled: false, created_at: '2026-01-01' },

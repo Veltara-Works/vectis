@@ -61,6 +61,11 @@ func Allow(ctx context.Context, vk valkey.Client, key string, limit int, window 
 	}, nil
 }
 
+// Reset ends key's current window, so counting starts again at zero.
+func Reset(ctx context.Context, vk valkey.Client, key string) error {
+	return vk.Do(ctx, vk.B().Del().Key(key).Build()).Error()
+}
+
 // RetryAfter returns the time until key's current window resets, for a
 // Retry-After header. It falls back to the full window on any TTL error or when
 // the key has no expiry set (TTL -1/-2, which should not happen for an Allow'd

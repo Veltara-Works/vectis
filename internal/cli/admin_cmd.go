@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/Veltara-Works/vectis/internal/database"
 	"github.com/Veltara-Works/vectis/internal/logging"
 	"github.com/Veltara-Works/vectis/internal/repository"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 )
 
@@ -37,6 +39,7 @@ var adminResetPasswordCmd = &cobra.Command{
 	Short: "Reset an admin's password (generates a new one by default)",
 	Long: `Generates a new random password for the given admin and overwrites
 the stored hash. If [email] is omitted, uses secrets.yaml's admin_email.
+The admin is signed out everywhere; their API keys keep working.
 
 This is the recovery path for the case where a first install already
 seeded an admin account and the generated password was lost — for
@@ -190,7 +193,27 @@ func runAdminResetPassword(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(cmd.OutOrStdout(), "admin_email=%s\n", email)
 	fmt.Fprintf(cmd.OutOrStdout(), "admin_password=%s\n", password)
 	fmt.Fprintln(cmd.OutOrStdout(), "# new password — save this before closing your terminal")
+
+	// After the change, unlike in the dashboard: this command is the way back
+	// in, so it has to work even when Valkey doesn't.
+	if err := endAdminSignIns(ctx, pool, secrets, logger, existing.ID); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: earlier sign-ins of this admin still work: %s\n", err)
+		fmt.Fprintln(cmd.ErrOrStderr(), "To end them, sign in and choose Revoke All Sessions on the Sessions page.")
+	}
 	return nil
+}
+
+// endAdminSignIns ends an admin's sessions and unused password reset links.
+func endAdminSignIns(ctx context.Context, pool *pgxpool.Pool, secrets *config.VectisSecrets, logger *slog.Logger, adminID string) error {
+	if err := repository.NewPasswordResetRepo(pool).InvalidateForAdmin(ctx, adminID); err != nil {
+		return err
+	}
+	vk, err := cliValkey(secrets, logger)
+	if err != nil {
+		return err
+	}
+	defer vk.Close()
+	return auth.NewSessionManager(pool, vk, 0, "").DeleteAllSessions(ctx, adminID)
 }
 
 func init() {

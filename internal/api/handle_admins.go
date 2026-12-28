@@ -28,6 +28,8 @@ type adminView struct {
 	TOTPEnabled bool    `json:"totp_enabled"`
 	CreatedAt   string  `json:"created_at"`
 	LastLoginAt *string `json:"last_login_at,omitempty"`
+	// Set in the answer to a PATCH with revoke_api_keys.
+	RevokedAPIKeys *int64 `json:"revoked_api_keys,omitempty"`
 }
 
 func toAdminView(a repository.Admin) adminView {
@@ -165,13 +167,16 @@ func (s *Server) handleCreateAdmin(w http.ResponseWriter, r *http.Request) {
 // updateAdminRequest holds optional fields for PATCH /admins/{id}. All fields
 // are pointers so the handler can distinguish "not provided" from "empty".
 // TOTPCode is required if the acting admin has TOTP enabled (mirrors the
-// DELETE /auth/totp pattern for sensitive self-serve actions).
+// DELETE /auth/totp pattern for sensitive self-serve actions). RevokeAPIKeys
+// revokes every API key of the edited admin, with or without a new password.
 type updateAdminRequest struct {
 	Email     *string  `json:"email,omitempty"`
 	Password  *string  `json:"password,omitempty"`
 	Role      *string  `json:"role,omitempty"`
 	DomainIDs []string `json:"domain_ids,omitempty"`
 	TOTPCode  string   `json:"totp_code,omitempty"`
+
+	RevokeAPIKeys bool `json:"revoke_api_keys,omitempty"`
 }
 
 // countSuperAdmins returns the number of admins with role super_admin.
@@ -205,12 +210,7 @@ func (s *Server) requireTOTPIfEnabled(w http.ResponseWriter, r *http.Request, co
 			"TOTP code required for this action (include totp_code in the request body)")
 		return false
 	}
-	valid, err := s.totpManager.ValidateCodeWithSkew(*acting.TOTPSecret, code)
-	if err != nil || !valid {
-		respondError(w, r, http.StatusUnauthorized, "TOTP_INVALID", "Invalid TOTP code")
-		return false
-	}
-	return true
+	return s.acceptTOTPCode(w, r, acting, code, totpActionLimitKey(acting.ID), "auth.totp.check")
 }
 
 // --- PATCH /api/v1/admins/{adminID} ---
@@ -224,9 +224,9 @@ func (s *Server) handleUpdateAdmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Email == nil && req.Password == nil && req.Role == nil && req.DomainIDs == nil {
+	if req.Email == nil && req.Password == nil && req.Role == nil && req.DomainIDs == nil && !req.RevokeAPIKeys {
 		respondError(w, r, http.StatusBadRequest, "NO_FIELDS",
-			"Provide at least one of: email, password, role, domain_ids")
+			"Provide at least one of: email, password, role, domain_ids, revoke_api_keys")
 		return
 	}
 
@@ -238,11 +238,6 @@ func (s *Server) handleUpdateAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 	if target == nil {
 		respondError(w, r, http.StatusNotFound, "NOT_FOUND", "Admin not found")
-		return
-	}
-
-	// TOTP gate for the acting admin.
-	if !s.requireTOTPIfEnabled(w, r, req.TOTPCode) {
 		return
 	}
 
@@ -268,13 +263,6 @@ func (s *Server) handleUpdateAdmin(w http.ResponseWriter, r *http.Request) {
 			respondError(w, r, http.StatusBadRequest, "WEAK_PASSWORD", err.Error())
 			return
 		}
-		hash, err := auth.HashPassword(*req.Password)
-		if err != nil {
-			s.logger.Error("hash password failed", "error", err)
-			respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to hash password")
-			return
-		}
-		update.PasswordHash = &hash
 	}
 
 	if req.Role != nil {
@@ -322,7 +310,70 @@ func (s *Server) handleUpdateAdmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// TOTP gate for the acting admin. After the checks above, because a code
+	// works only once and a rejected request shouldn't use it up.
+	if !s.requireTOTPIfEnabled(w, r, req.TOTPCode) {
+		return
+	}
+
+	// A new password signs the admin out everywhere. It ends unused reset links
+	// too, as does a new address: they went to the old one. All this and the API
+	// keys come before the change itself: if it fails, the request can be repeated.
+	if req.Password != nil {
+		hash, err := auth.HashPassword(*req.Password)
+		if err != nil {
+			s.logger.Error("hash password failed", "error", err)
+			respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to hash password")
+			return
+		}
+		update.PasswordHash = &hash
+	}
+	if req.Password != nil || req.Email != nil {
+		if err := s.resetTokens.InvalidateForAdmin(r.Context(), target.ID); err != nil {
+			s.logger.Error("end reset links failed", "error", err, "admin_id", target.ID)
+			respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR",
+				"Failed to cancel unused password reset links; the admin was not updated")
+			return
+		}
+	}
+	var revokedKeys *int64
+	if req.RevokeAPIKeys {
+		n, err := s.apiKeys.RevokeAllForAdmin(r.Context(), target.ID)
+		if err != nil {
+			s.logger.Error("revoke api keys failed", "error", err, "admin_id", target.ID)
+			respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR",
+				"Failed to revoke the API keys; the admin was not updated")
+			return
+		}
+		revokedKeys = &n
+	}
+	if req.Password != nil {
+		if err := s.sessions.DeleteAllSessions(r.Context(), target.ID); err != nil {
+			s.logger.Error("end sessions for password change failed", "error", err, "admin_id", target.ID)
+			respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR",
+				"Failed to sign the admin out everywhere; the admin was not updated")
+			return
+		}
+	}
+
+	adminID := getAdminID(r.Context())
+	ip := clientIP(r)
+
 	updated, err := s.admins.Update(r.Context(), targetID, update)
+	if req.Password != nil {
+		s.endLateSignIns(r.Context(), target.ID)
+	}
+	// Changing your own password ends this browser's session too, so it gets a
+	// new one, even if the update failed. A copy of the old cookie stays signed out.
+	if req.Password != nil && target.ID == adminID && getSessionID(r.Context()) != "" {
+		token, session, err := s.sessions.CreateSession(r.Context(), adminID, ip, r.UserAgent())
+		if err != nil {
+			s.logger.Error("create session after password change failed", "error", err)
+			clearSessionCookie(w)
+		} else {
+			s.setSessionCookie(w, token, session.ExpiresAt)
+		}
+	}
 	if err != nil {
 		s.logger.Error("update admin failed", "error", err)
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to update admin")
@@ -343,8 +394,6 @@ func (s *Server) handleUpdateAdmin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	adminID := getAdminID(r.Context())
-	ip := clientIP(r)
 	changed := map[string]bool{}
 	if req.Email != nil {
 		changed["email"] = true
@@ -358,9 +407,14 @@ func (s *Server) handleUpdateAdmin(w http.ResponseWriter, r *http.Request) {
 	if req.DomainIDs != nil {
 		changed["domain_ids"] = true
 	}
+	if req.RevokeAPIKeys {
+		changed["revoke_api_keys"] = true
+	}
 	s.audit.Log(r.Context(), &adminID, "admin.update", "admin", &targetID, changed, &ip)
 
-	respond(w, r, http.StatusOK, toAdminView(*updated))
+	view := toAdminView(*updated)
+	view.RevokedAPIKeys = revokedKeys
+	respond(w, r, http.StatusOK, view)
 }
 
 // --- DELETE /api/v1/admins/{adminID} ---
