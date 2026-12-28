@@ -414,3 +414,42 @@ func TestRestoreRejectsIncrementalMarkerNonDestructive(t *testing.T) {
 		t.Errorf("mail content changed: %q, want KEEPME", got)
 	}
 }
+
+// A backup archive is readable by its owner only, and making one leaves nothing
+// behind next to the directory it was made from.
+func TestCreateFinalArchive_IsPrivate(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "src")
+	if err := os.Mkdir(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "database.sql"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(nil, quietLogger(), DefaultConfig())
+	for _, dst := range []string{
+		filepath.Join(root, "plain.tar.gz"),
+		filepath.Join(src, "to-encrypt.tar.gz"), // inside the directory it archives
+	} {
+		if err := mgr.createFinalArchive(context.Background(), src, dst); err != nil {
+			t.Fatalf("%s: %v", dst, err)
+		}
+		if err := mgr.validateArchive(context.Background(), dst); err != nil {
+			t.Errorf("%s: %v", dst, err)
+		}
+		info, err := os.Stat(dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Errorf("%s has mode %o, want 600", dst, mode)
+		}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 { // src and plain.tar.gz
+		t.Errorf("left in the parent directory: %v", entries)
+	}
+}

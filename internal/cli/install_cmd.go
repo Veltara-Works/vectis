@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -195,7 +196,13 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		fail("reading generated compose file %s: %s", composeSrc, err)
 	}
-	if err := os.WriteFile(composeDst, composeContent, 0644); err != nil {
+	// Private: it holds the database passwords.
+	compose, err := createPrivate(composeDst)
+	if err == nil {
+		_, err = compose.Write(composeContent)
+		err = errors.Join(err, compose.Close())
+	}
+	if err != nil {
 		fail("writing %s: %s", composeDst, err)
 	}
 	done()

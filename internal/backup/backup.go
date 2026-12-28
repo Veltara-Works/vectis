@@ -1523,13 +1523,25 @@ func (m *Manager) createFinalArchive(ctx context.Context, srcDir, dstPath string
 	// encrypted flow's staging pattern — tmpDir/backup.tar.gz with srcDir=tmpDir),
 	// tar races with itself because the output file grows while the parent
 	// directory is being walked, triggering "file changed as we read it" → exit 1.
-	// Write to a sibling temp path outside srcDir, then rename into place.
+	// Write to a temp directory next to srcDir, then rename into place.
 	absSrc, _ := filepath.Abs(srcDir)
 	absDst, _ := filepath.Abs(dstPath)
 	writePath := dstPath
 	if strings.HasPrefix(absDst, absSrc+string(filepath.Separator)) {
-		writePath = filepath.Join(filepath.Dir(absSrc), "._tmp-"+filepath.Base(dstPath))
+		tmpDir, err := os.MkdirTemp(filepath.Dir(absSrc), "vectis-backup-final-*")
+		if err != nil {
+			return fmt.Errorf("create temp directory for the archive: %w", err)
+		}
+		defer os.RemoveAll(tmpDir)
+		writePath = filepath.Join(tmpDir, filepath.Base(dstPath))
 	}
+	// Only for the owner, like the encrypted archives: it holds mail, password
+	// hashes and DKIM keys. tar keeps the mode of a file that is already there.
+	f, err := os.OpenFile(writePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		return fmt.Errorf("create final archive: %w", err)
+	}
+	f.Close()
 
 	cmd := exec.CommandContext(ctx, "tar",
 		"-czf", writePath,
