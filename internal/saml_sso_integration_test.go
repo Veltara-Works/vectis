@@ -105,7 +105,7 @@ func (t2 *samlTestIdP) mint(t *testing.T, o mintOpts) string {
 
 	req := &saml.IdpAuthnRequest{
 		IDP:         t2.idp,
-		HTTPRequest: &http.Request{RemoteAddr: "127.0.0.1"},
+		HTTPRequest: &http.Request{RemoteAddr: "127.0.0.1"}, // not the address the browser has here, as with a VPN
 		Now:         o.now,
 		Request: saml.AuthnRequest{
 			ID:                          o.requestID,
