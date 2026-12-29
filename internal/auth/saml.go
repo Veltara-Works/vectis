@@ -100,6 +100,10 @@ func NewSAMLManager(ctx context.Context, vk valkey.Client, secrets config.SAMLSe
 			AcsURL:            *acsURL,
 			IDPMetadata:       idpMeta,
 			AuthnNameIDFormat: saml.EmailAddressNameIDFormat,
+			// An IdP can see another address of the user than this server does (IPv4 and
+			// IPv6, VPN, proxy), so the one in the assertion isn't compared. Only the
+			// browser that started the sign-in can finish it.
+			ClientAddress: func(*http.Request) string { return "" },
 		}
 
 		emailAttr := pc.EmailAttr
