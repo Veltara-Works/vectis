@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -67,13 +68,25 @@ func (s *Server) handleOrchestratorRollback(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	var req struct {
+		RestoreDatabase bool `json:"restore_database"`
+	}
+	if err := decodeJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
+		respondError(w, r, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON request body")
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 
-	result, err := s.orchClient.Rollback(ctx)
+	result, err := s.orchClient.Rollback(ctx, req.RestoreDatabase)
 	var refused *orchestrator.APIError
 	if errors.As(err, &refused) && refused.Status == http.StatusConflict {
-		respondError(w, r, http.StatusConflict, "ROLLBACK_NOT_POSSIBLE",
+		code := "ROLLBACK_NOT_POSSIBLE"
+		if refused.Code == orchestrator.CodeDatabaseRestore {
+			code = refused.Code
+		}
+		respondError(w, r, http.StatusConflict, code,
 			strings.ToUpper(refused.Message[:1])+refused.Message[1:])
 		return
 	}

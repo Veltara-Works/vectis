@@ -285,6 +285,14 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// CodeDatabaseRestore refuses a rollback that would also put the database back, as
+// long as the request doesn't agree to that.
+const CodeDatabaseRestore = "DATABASE_RESTORE"
+
+type rollbackRequest struct {
+	RestoreDatabase bool `json:"restore_database"`
+}
+
 // handleRollback starts a rollback and returns its job ID once it is running. If
 // it can't start, the answer says why.
 func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
@@ -295,10 +303,20 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var req rollbackRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		s.respondError(w, http.StatusBadRequest, "INVALID_BODY", "invalid JSON body")
+		return
+	}
+
 	jobID := uuid.Must(uuid.NewV7()).String()
-	err := s.orch.StartRollback(jobID)
+	err := s.orch.StartRollback(jobID, req.RestoreDatabase)
 	var conflict *ErrInvalidTransition
+	var ask *DatabaseRestoreError
 	switch {
+	case errors.As(err, &ask):
+		s.respondError(w, http.StatusConflict, CodeDatabaseRestore, ask.Error())
+		return
 	case errors.Is(err, ErrNothingToRollBack):
 		s.respondError(w, http.StatusConflict, "NO_SNAPSHOT", err.Error())
 		return

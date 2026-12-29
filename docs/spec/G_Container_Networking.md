@@ -116,7 +116,7 @@ The orchestrator also joins `vectis-frontend` because it needs outbound internet
 Specifically, the orchestrator connects to Postgres for:
 - **Advisory lock** (`pg_advisory_lock(1)`): Ensures mutual exclusion during apply/rollback operations
 - **Crash recovery**: On restart, checks `orchestrator_history` for orphaned `running` status and marks as `failed`
-- **Snapshots**: Runs `pg_dump` before every apply and `psql` for rollback restore
+- **Snapshots**: Runs `pg_dump` before every apply. A rollback loads the snapshot with `psql` inside the Postgres container (`docker exec`), because that needs the superuser
 - **State persistence**: Records operation history in `orchestrator_history` table
 
 The orchestrator does not access mail entity tables (domains, mailboxes, aliases) or authentication tables (admins, sessions). Bearer token authentication on the internal API provides an additional security layer.

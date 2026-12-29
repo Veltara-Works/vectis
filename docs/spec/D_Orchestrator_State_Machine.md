@@ -135,7 +135,7 @@ defer db.Exec("SELECT pg_advisory_unlock(1)")
 | Container health check | 120s | Yes, per service | ClamAV needs longer startup (signature loading) |
 | DB migration (total) | 60s | No | Should be fast; failure triggers rollback |
 | Full apply cycle | 600s | Yes (config.yaml) | Overall timeout for the entire apply operation |
-| Rollback (total) | 300s | No | Must complete; no timeout-triggered abort |
+| Rollback (total) | 300s | No | Own time, also for an automatic rollback after the 600s of the update are over. If it runs out, the stopped services are started again |
 
 ### Per-service health check timeouts
 
@@ -222,16 +222,23 @@ Stop order: right to left (dependents first).
 
 Rollback is triggered either automatically (health check failure) or manually (`POST /rollback`).
 
-A manual rollback undoes the last update: the latest `apply` in `orchestrator_history` that had something to change. Plans, recreates (D.9a) and interrupted rollbacks after it don't count. If there is none, or its snapshot is gone, the request is refused with 409 `NO_SNAPSHOT` and nothing changes.
+A manual rollback undoes the last update: the latest `apply` in `orchestrator_history` that has a snapshot, so the latest one that got as far as changing something. Plans, recreates (D.9a), interrupted rollbacks and updates that stopped before their snapshot don't count. An update keeps its snapshot if its automatic rollback fails, so that somebody can remove the cause and roll back again. If there is no such update, if it has been rolled back completely already, by itself or by hand, or if its snapshot is gone, the request is refused with 409 `NO_SNAPSHOT` and nothing changes. A second rollback of the same update would only bring back the configuration files from before it, without the domains that were added since the first one.
+
+The database only goes back if the update changed its structure (ADR-016, Amendment A). Then accounts, passwords and settings that were changed since the update get lost. A manual rollback, which can come weeks after the update, is therefore refused with 409 `DATABASE_RESTORE` and the time of the snapshot, unless the request says `restore_database: true`. An automatic rollback doesn't ask: its snapshot is only minutes old, and without it the server would stay without a dashboard.
 
 ```
 1. STOP CURRENT CONTAINERS
-   1.1  Stop all Vectis containers (reverse dependency order)
+   1.1  Stop all Vectis containers except Postgres, Valkey and the orchestrator (reverse dependency order)
 
-2. RESTORE DATABASE
-   2.1  Drop current database
-   2.2  Restore from snapshot: psql < /var/vectis/snapshots/pre-update-{timestamp}.sql
-   → If restore fails: set state = failed (CRITICAL — manual intervention required)
+2. RESTORE DATABASE, if the update changed its structure
+   2.1  Compare schema_migrations (version and dirty flag) in the snapshot and in the database
+   → If they are the same: the database stays as it is, go to 3
+   2.2  Load /var/vectis/snapshots/pre-update-{timestamp}.sql as the superuser, inside the Postgres
+        container, in one transaction that replaces the whole schema. Only the list of erased people
+        (erasure_tombstones) stays, so that the API repeats their erasure when it starts
+   2.3  Put the operations since the update back into orchestrator_history
+   → If the load fails: the database is as it was; start the stopped containers again,
+     set state = failed (CRITICAL — manual intervention required)
 
 3. REVERT CONTAINERS
    3.1  Apply previous docker-compose.yml (with previous image tags from orchestrator_history)
@@ -254,15 +261,7 @@ If rollback itself fails (step 2.2 or 4.1), the system enters the `failed` state
 1. Logs detailed error information
 2. Sends alert (email/webhook) with subject "CRITICAL: Vectis rollback failed — manual intervention required"
 3. Remains in `failed` state
-4. The admin must follow the manual recovery procedure documented in `docs/recovery.md`
-
-Manual recovery procedure (referenced, documented separately):
-1. Access the server via SSH
-2. Manually restore database: `psql -U postgres vectis < /var/vectis/snapshots/<snapshot_file>`
-3. Manually revert docker-compose.yml to previous version
-4. Run `docker compose up -d`
-5. Verify services with `vectis health`
-6. If all else fails, restore from last known good backup: `vectis backup restore <backup_file> --confirm`
+4. The admin must follow the manual recovery procedure in `docs/notes/disaster-recovery-runbook.md`, Scenario C
 
 ---
 
@@ -318,7 +317,7 @@ This prevents applying an update plan that was computed against a different syst
 
 `vectis config apply` rewrites the live `docker-compose.yml`. Settings that live in the compose (container environment, healthchecks, `mem_limit`, mounts, optional services switched on or off) only take effect when the container is recreated, so `config apply` asks the orchestrator to do it:
 
-1. The CLI holds an exclusive lock (`.config-apply.lock` in the config dir) for the whole run, and reserves the orchestrator (`POST /internal/recreate/begin`, state `recreating`) before reading the live compose, so no plan, apply, rollback or self-replace can start until the run ends. An unreachable orchestrator is tolerated only when nothing needs recreating. It refuses, writing nothing, if the CLI renders different vectis-* image tags than the live compose (versions change only through `vectis update apply`). It compares the live and rendered compose per service (decoded values; formatting and key order don't count) and merges any recreate a previous run left pending (`.config-apply-recreate-pending.json` in the config dir). When a recreate is needed it first pins newly enabled vectis-* services to the installed release's signed manifest (on a pinned install; refuses if it can't), and writes the pending marker atomically, all before the first live write. An unreadable marker stops the run rather than being ignored. It then backs up the live compose (`docker-compose.yml.pre-config-apply-<UTC>`), writes the new files, drops the reload/restart for services being recreated, and sends `POST /internal/recreate`.
+1. The CLI holds an exclusive lock on the config dir for the whole run (a restore holds it too), and reserves the orchestrator (`POST /internal/recreate/begin`, state `recreating`) before reading the live compose, so no plan, apply, rollback or self-replace can start until the run ends. An unreachable orchestrator is tolerated only when nothing needs recreating. It refuses, writing nothing, if the CLI renders different vectis-* image tags than the live compose (versions change only through `vectis update apply`). It compares the live and rendered compose per service (decoded values; formatting and key order don't count) and merges any recreate a previous run left pending (`.config-apply-recreate-pending.json` in the config dir). When a recreate is needed it first pins newly enabled vectis-* services to the installed release's signed manifest (on a pinned install; refuses if it can't), and writes the pending marker atomically, all before the first live write. An unreadable marker stops the run rather than being ignored. It then backs up the live compose (`docker-compose.yml.pre-config-apply-<UTC>`), writes the new files, drops the reload/restart for services being recreated, and sends `POST /internal/recreate`.
 2. The orchestrator consumes the reservation, takes the advisory lock (same as plan/apply), validates the request against the live compose (names `^[a-z0-9][a-z0-9-]{0,40}$`; never `orchestrator`; core services can't be removed; a removed service must be gone from the compose, a recreated one present), and records `action = recreate` in `orchestrator_history`.
 3. Removed services are stopped (30 s) and their containers removed (volumes kept). Changed and added services are recreated in `ServiceStartOrder`, then the rest alphabetically, with `docker compose up -d --no-deps --force-recreate <svc>` (forced, so a retry or a superseded config reload always replaces the container), each waiting for its healthcheck (`ServiceHealthTimeouts`, default 60 s) or, without one, for 5 s of running (measured from the container's `State.StartedAt`). Postfix's queue lives on the `postfix-spool` volume (#298), so a recreate keeps it. A `postfix` container without that mount (an install still on a pre-#298 compose, e.g. after a rollback) holds its queue in its writable layer: before recreating it the orchestrator checks the queue (`postqueue -j`), flushes a non-empty one and gives it 60 s to deliver, and if mail is still queued (or the container isn't running, so the queue can't be read) the postfix step fails rather than deleting it.
 4. The first failure stops the run; the rest are reported as skipped and the state becomes `failed`. The CLI keeps the pending marker, so the next `config apply` retries them.
@@ -335,7 +334,7 @@ The orchestrator exposes these internal HTTP endpoints (Docker internal network 
 |--------|----------|-------------|----------|
 | POST | /internal/plan | `{}` | `{ plan: {...}, state: "idle" }` |
 | POST | /internal/apply | `{}` | `{ job_id: "uuid", state: "validating" }` |
-| POST | /internal/rollback | `{}` | `{ job_id: "uuid", state: "rolling_back" }` once the rollback runs; its result shows in the status. 409 `NO_SNAPSHOT` (no update to roll back) or `STATE_CONFLICT` |
+| POST | /internal/rollback | `{ restore_database: false }` (optional) | `{ job_id: "uuid", state: "rolling_back" }` once the rollback runs; its result shows in the status. 409 `NO_SNAPSHOT` (no update to roll back), `DATABASE_RESTORE` (the database would go back too, and the request doesn't agree to that) or `STATE_CONFLICT` |
 | POST | /internal/recreate/begin | `{}` | `{ state: "recreating", data: { reservation: "uuid" } }`; 409 `STATE_CONFLICT` (busy or self-update window) |
 | POST | /internal/recreate/cancel | `{ reservation }` | `{ state: "idle" }` |
 | POST | /internal/recreate | `{ reservation, services: ["api", ...], removed: ["clamav", ...] }` | `{ state: "idle", data: { result: { success, steps: [{service, action, success, error, seconds}], skipped } } }` — synchronous (up to 15 min); 400 `INVALID_RECREATE`, 409 `STATE_CONFLICT` |

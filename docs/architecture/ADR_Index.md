@@ -128,6 +128,12 @@ These 25 decisions were made across six review rounds; ADR-026 was added on 2026
 - **Context:** Reverse migrations are fragile and can cause data loss
 - **Decision:** No reverse migrations; rollback = restore from pg_dump snapshot
 - **Consequence:** Simpler, more reliable; must take snapshot before every apply
+- **Amendment A (ratified 2026-12-28): the database only goes back if the update changed its structure.**
+  - **Context:** Up to v0.1.71 a rollback loaded the snapshot as the application role. PostgreSQL discarded the load, because that role doesn't own everything in a snapshot, and the rollback reported the database as restored. After an update that had changed the structure of the database, the previous version could not start. After any other update nobody noticed: the previous version works with the database as it is.
+  - **Decision:** A rollback compares the version of the structure in the snapshot and in the database. If they are the same, the database stays as it is. If not, the snapshot replaces the whole database, loaded as the superuser. A manual rollback says so first and needs consent, an automatic one doesn't.
+  - **Consequence:** Rolling back an update without a migration, which is most of them, loses nothing. With a migration, everything that was changed in the database since the update is lost, and the person who decides knows that beforehand. Migrations stay forward-only.
+  - **Alternatives considered:** always loading the snapshot (loses accounts and settings for nothing after most updates); never loading it (the previous version can't start after an update with a migration); down-migrations (what this ADR decided against).
+  - **Status:** Ratified 2026-12-28 (Ian).
 
 ---
 

@@ -118,6 +118,26 @@ describe('Updates page rollback', () => {
     expect(screen.queryByText(/Rollback completed/)).not.toBeInTheDocument()
   })
 
+  it('asks again if the database has to go back too', async () => {
+    const lost = 'The update changed the structure of the database. Accounts that were changed since then are lost'
+    mockApi.orchestratorRollback.mockImplementation(async restoreDatabase => {
+      if (!restoreDatabase) throw new ApiError('DATABASE_RESTORE', lost, 409)
+      return { status: 'running', job_id: 'j1' }
+    })
+    const confirm = vi.mocked(window.confirm).mockReturnValueOnce(true).mockReturnValueOnce(false)
+    await clickRollback()
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2))
+    expect(confirm).toHaveBeenLastCalledWith(`${lost}.\n\nRoll back and restore the database?`)
+    const button = await screen.findByRole('button', { name: 'Rollback' })
+    expect(button).toBeEnabled()
+    expect(mockApi.orchestratorRollback).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText(new RegExp(lost))).not.toBeInTheDocument()
+
+    await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(button)
+    expect(await screen.findByRole('button', { name: 'Rolling back...' })).toBeDisabled()
+    expect(mockApi.orchestratorRollback).toHaveBeenLastCalledWith(true)
+  })
+
   it('shows why a rollback could not start', async () => {
     mockApi.orchestratorRollback.mockRejectedValue(new ApiError('ROLLBACK_NOT_POSSIBLE', 'There is no update to roll back', 409))
     await clickRollback()

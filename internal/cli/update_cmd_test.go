@@ -140,6 +140,7 @@ func TestWaitForRollback(t *testing.T) {
 		"failure":                      {answers: []answer{running, {st: &orchestrator.StatusResult{State: "failed", JobID: "j1", EndedAt: &end, Error: "disk full"}}}, status: "failed", result: "disk full"},
 		"starts a little later":        {answers: []answer{other, other, running, {st: &orchestrator.StatusResult{State: "idle", JobID: "j1", EndedAt: &end}}}, status: "success"},
 		"never starts":                 {answers: []answer{other}, no: "did not start"},
+		"interrupted":                  {answers: []answer{running, away, {st: &orchestrator.StatusResult{State: "failed"}}}, no: "was interrupted"},
 		"no end in sight":              {answers: []answer{running}, no: "may still be running"},
 		"the orchestrator stays away":  {answers: []answer{away}, no: "may still be running"},
 		"a short status without a job": {answers: []answer{{st: &orchestrator.StatusResult{State: "idle"}}}, no: "did not start"},

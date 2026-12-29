@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -181,11 +182,17 @@ func (c *Client) Apply(ctx context.Context, force bool) (*ApplyResult, error) {
 }
 
 // Rollback requests the orchestrator to roll back the last update. The rollback
-// goes on after the answer; Status shows how the job with this ID went. If there is
-// nothing to roll back, the error is an APIError with status 409.
-func (c *Client) Rollback(ctx context.Context) (*RollbackResult, error) {
+// goes on after the answer; Status shows how the job with this ID went. If it can't
+// start, the error is an APIError with status 409: there is nothing to roll back,
+// or it would also put the database back (CodeDatabaseRestore) and restoreDB isn't
+// set.
+func (c *Client) Rollback(ctx context.Context, restoreDB bool) (*RollbackResult, error) {
+	body, err := json.Marshal(rollbackRequest{RestoreDatabase: restoreDB})
+	if err != nil {
+		return nil, fmt.Errorf("rollback: marshal: %w", err)
+	}
 	var env jobEnvelope
-	if err := c.doJSON(ctx, http.MethodPost, "/internal/rollback", &env); err != nil {
+	if err := c.doJSONWithBody(ctx, http.MethodPost, "/internal/rollback", bytes.NewReader(body), &env); err != nil {
 		return nil, fmt.Errorf("rollback: %w", err)
 	}
 	return &RollbackResult{Status: "running", JobID: env.Data.JobID}, nil
@@ -268,37 +275,35 @@ func (c *Client) Health(ctx context.Context) error {
 
 // --- Internal helpers ---
 
-// orchestratorErrorMessage extracts the human-readable message from an
-// orchestrator error body. The server writes {"error":{"code","message"}}
-// (respondError); older handlers wrote {"error":"…"}. Returns "" for anything
-// else, and the caller then shows the raw body.
-func orchestratorErrorMessage(body []byte) string {
+// orchestratorError reads the code and the message of an error answer.
+func orchestratorError(body []byte) (code, message string) {
 	var env struct {
 		Error json.RawMessage `json:"error"`
 	}
 	if json.Unmarshal(body, &env) != nil || len(env.Error) == 0 {
-		return ""
+		return "", ""
 	}
 	var s string
 	if json.Unmarshal(env.Error, &s) == nil {
-		return s
+		return "", s
 	}
 	var obj struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	}
-	if json.Unmarshal(env.Error, &obj) == nil {
-		if obj.Message != "" {
-			return obj.Message
-		}
-		return obj.Code
+	if json.Unmarshal(env.Error, &obj) != nil {
+		return "", ""
 	}
-	return ""
+	if obj.Message == "" {
+		return obj.Code, obj.Code
+	}
+	return obj.Code, obj.Message
 }
 
 // APIError is an error answer of the orchestrator.
 type APIError struct {
 	Status  int
+	Code    string
 	Message string
 }
 
@@ -345,11 +350,8 @@ func (c *Client) doJSONWithBody(ctx context.Context, method, path string, reqBod
 	}
 
 	if resp.StatusCode >= 400 {
-		msg := orchestratorErrorMessage(body)
-		if msg == "" {
-			msg = string(body)
-		}
-		return &APIError{Status: resp.StatusCode, Message: msg}
+		code, msg := orchestratorError(body)
+		return &APIError{Status: resp.StatusCode, Code: code, Message: cmp.Or(msg, string(body), http.StatusText(resp.StatusCode))}
 	}
 
 	if dest != nil && len(body) > 0 {

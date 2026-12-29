@@ -435,8 +435,8 @@ export const api = {
     }>('POST', '/orchestrator/plan'),
   orchestratorApply: (force?: boolean) =>
     request<{ message: string; steps?: Array<{ service: string; status: string }> }>('POST', `/orchestrator/apply${force ? '?force=true' : ''}`),
-  orchestratorRollback: () =>
-    request<{ status: string; job_id?: string }>('POST', '/orchestrator/rollback'),
+  orchestratorRollback: (restoreDatabase = false) =>
+    request<{ status: string; job_id?: string }>('POST', '/orchestrator/rollback', { restore_database: restoreDatabase }),
   orchestratorHistory: () =>
     request<Array<{
       id: string; action: string; status: string; plan_summary?: string;

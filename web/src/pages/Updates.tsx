@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { api, type UpdateStatus } from '../api/client.ts'
+import { api, ApiError, type UpdateStatus } from '../api/client.ts'
 import { extractError } from '../lib/errors.ts'
 
 interface OrchestratorStatus {
@@ -180,11 +180,21 @@ export default function UpdatesPage() {
   }
 
   const handleRollback = async () => {
-    if (!confirm('Rollback the last operation? This will revert services to their previous state.')) return
+    if (!confirm('Roll back the last update? The server will run the previous version again.')) return
     setRollback('starting')
     setError(''); setSuccess('')
     try {
-      await api.orchestratorRollback()
+      try {
+        await api.orchestratorRollback()
+      } catch (err: unknown) {
+        // The database would have to go back too. The message says what that undoes.
+        if (!(err instanceof ApiError) || err.code !== 'DATABASE_RESTORE') throw err
+        if (!confirm(`${err.message}.\n\nRoll back and restore the database?`)) {
+          setRollback('idle')
+          return
+        }
+        await api.orchestratorRollback(true)
+      }
       // It is running now; setting the state here starts the polling.
       setStatus({ state: 'rolling_back' })
       setRollback('running')

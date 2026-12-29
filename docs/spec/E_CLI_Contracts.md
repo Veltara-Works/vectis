@@ -376,11 +376,11 @@ Applying update plan...
 
 | Property | Value |
 |----------|-------|
-| **Input** | None (rolls back the last update) |
+| **Input** | `[--restore-database]` (rolls back the last update) |
 | **Output** | Waits for the end of the rollback and prints the result. `--json`: `{ status: "success" \| "failed", job_id, error }` |
-| **Side effects** | Restores DB snapshot, reverts container images |
+| **Side effects** | Reverts container images and configuration. Restores the DB snapshot if the update changed the structure of the database, but only with `--restore-database` |
 | **Exit code 0** | Rollback successful |
-| **Exit code 1** | Rollback failed (**CRITICAL**), there is no update to roll back, or no result within 10 minutes |
+| **Exit code 1** | Rollback failed (**CRITICAL**), there is no update to roll back, the database would have to go back and `--restore-database` is missing (nothing changes), or no result within 15 minutes |
 
 ---
 
@@ -426,11 +426,13 @@ Backup saved: /var/vectis/backups/vectis-20260328-120000.tar.gz (2.4 GB)
 
 | Property | Value |
 |----------|-------|
-| **Input** | Path to backup archive (required). `--confirm` flag required (destructive operation) |
-| **Output** | Restore progress; service restart notification; the release the server runs now, if it is older than this command |
-| **Side effects** | Stops all services, replaces all data, has the server write its generated configuration for the restored data (Spec D.8a), then starts all services. The server runs the release the backup is from |
+| **Input** | Path to backup archive (required). `--confirm` flag required (destructive operation). `--skip-mail` leaves the mail on the server as it is |
+| **Output** | Restore progress; service restart notification; whether the backup had no mail in it; the release the server runs now, if it is older than this command. `--json`: `{ status, backup_path, mail_restored }` |
+| **Side effects** | Unpacks the mail on the mail volume. Then stops all services, replaces database, configuration (except `secrets.yaml`) and DKIM keys, adds the mail, has the server write its generated configuration for the restored data (Spec D.8a), and starts all services. The server runs the release the backup is from |
+| **Mail** | Added to what is there; nothing is deleted or overwritten. A message that was read or flagged since the backup counts as the same one. One that was deleted or moved to another folder comes back |
+| **Erasures** | The list of erased people (`erasure_tombstones`) keeps the entries the backup doesn't have, so the API repeats those erasures when it starts |
 | **Exit code 0** | Restore complete, configuration written, services started |
-| **Exit code 1** | Restore failed; or everything is restored and the services run, but the server couldn't write its configuration. The message then says how to finish |
+| **Exit code 1** | Restore failed, the services are started again. Before the database is loaded nothing has changed; the load itself is all or nothing. After that, the message says what is restored already, and the same command again finishes the job. Or: Ctrl-C before the database is loaded; later the restore finishes. Or: another restore or `config apply` is running, nothing has changed. Or: everything is restored and the services run, but the server couldn't write its configuration. The message then says how to finish |
 
 ---
 
