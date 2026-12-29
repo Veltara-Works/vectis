@@ -69,14 +69,17 @@ func TestFetchServedCert(t *testing.T) {
 		wantDays      int
 		wantTemporary bool
 		wantExpired   bool
+		wantUntrusted string // how the reason starts
 	}{
-		{name: "real certificate", wantDays: 62,
+		{name: "real certificate", wantDays: 62, wantUntrusted: "certificate signed by unknown authority",
 			cert: x509.Certificate{Subject: pkix.Name{CommonName: host}, DNSNames: []string{host}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(62*24*time.Hour + time.Hour)}},
-		{name: "expired", wantDays: -2, wantExpired: true,
+		{name: "for another name", wantDays: 62, wantUntrusted: "certificate is valid for other.example.com, not " + host,
+			cert: x509.Certificate{Subject: pkix.Name{CommonName: "other.example.com"}, DNSNames: []string{"other.example.com"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(62*24*time.Hour + time.Hour)}},
+		{name: "expired", wantDays: -2, wantExpired: true, wantUntrusted: "certificate has expired",
 			cert: x509.Certificate{Subject: pkix.Name{CommonName: host}, DNSNames: []string{host}, NotBefore: now.Add(-90 * 24 * time.Hour), NotAfter: now.Add(-50 * time.Hour)}},
-		{name: "Traefik's default", wantDays: 364, wantTemporary: true,
+		{name: "Traefik's default", wantDays: 364, wantTemporary: true, wantUntrusted: "certificate is not valid for any names",
 			cert: x509.Certificate{Subject: pkix.Name{CommonName: "TRAEFIK DEFAULT CERT"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(365*24*time.Hour - time.Hour)}},
-		{name: "our placeholder", wantDays: 6, wantTemporary: true,
+		{name: "our placeholder", wantDays: 6, wantTemporary: true, wantUntrusted: "certificate signed by unknown authority",
 			cert: x509.Certificate{Subject: pkix.Name{CommonName: host, Organization: []string{placeholderOrg + " — awaiting Let's Encrypt"}}, DNSNames: []string{host}, NotBefore: now, NotAfter: now.Add(7*24*time.Hour - time.Hour)}},
 	}
 	for _, tt := range tests {
@@ -90,8 +93,8 @@ func TestFetchServedCert(t *testing.T) {
 				t.Errorf("days %d, temporary %v, expired %v; want %d, %v, %v",
 					got.DaysLeft, got.Temporary, got.IsExpired, tt.wantDays, tt.wantTemporary, tt.wantExpired)
 			}
-			if got.Untrusted == "" {
-				t.Error("a self-signed certificate should be reported as untrusted")
+			if !strings.HasPrefix(got.Untrusted, tt.wantUntrusted) {
+				t.Errorf("reason %q, want %q", got.Untrusted, tt.wantUntrusted)
 			}
 		})
 	}
