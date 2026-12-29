@@ -120,6 +120,8 @@ Installing Vectis...
 ═══════════════════════════════════════════
 ```
 
+**Your own certificate (`tls.provider: custom`).** Install stops before it changes anything if the certificate can't be used (see `config validate`). Otherwise it waits up to 60 s until web presents it, instead of waiting for DNS and Let's Encrypt.
+
 ---
 
 ## E.3 Status & Health Commands
@@ -162,8 +164,26 @@ orchestrator   healthy    14d 3h      0.0%    28 MB
 | **Input** | Optional: `--service NAME` for single service detail |
 | **Output** | Per-service health with check details and response times |
 | **Side effects** | None |
-| **Exit code 0** | All healthy |
+| **Exit code 0** | All healthy (a container without a healthcheck counts as healthy while it runs) |
 | **Exit code 1** | One or more unhealthy |
+
+### vectis tls status
+
+| Property | Value |
+|----------|-------|
+| **Input** | Optional: `--hostname NAME` (default: `hostname` in `config.yaml`), `--cert-dir DIR` to read `fullchain.pem` there instead of asking the services |
+| **Output** | The certificate that web (443), SMTP (465) and IMAP (993) present on this server: name, issuer, expiry, and whether it is temporary, expiring, expired or not trusted. Also the API ↔ orchestrator certificates, if mTLS is set up. Inside the cert-extractor container, which has no `config.yaml`, the file the mail services read |
+| **Side effects** | None |
+| **Exit code 0** | Status shown |
+| **Exit code 1** | `config.yaml` can't be read |
+
+**Example output:**
+
+```
+web:       ✓  CN=mail.example.com  issuer=R12  expires=2027-02-28  days_left=62
+smtp:      ! expiring soon  CN=mail.example.com  issuer=R12  expires=2027-01-06  days_left=9
+imap:      ! expiring soon  CN=mail.example.com  issuer=R12  expires=2027-01-06  days_left=9
+```
 
 ---
 
@@ -196,6 +216,17 @@ Configuration validation failed:
 
 3 errors found.
 ```
+
+**Your own certificate (`tls.provider: custom`).** `config validate`, `config diff`, `config apply` and `install` look at the files in `tls.cert_path` and `tls.key_path`:
+
+| | Finding |
+|---|---|
+| **Error** | A path is missing or not absolute, there is no such file, or it is a link that leads out of the folder the server gets to see (the folder with the file; for certbot's `live/<name>/`, the folder above `live`) |
+| **Error** | Not PEM, or the key is protected with a passphrase or belongs to another certificate (the server's own certificate comes first in the file, then the intermediate ones) |
+| **Error** | The certificate has expired or isn't valid yet |
+| **Warning** | The certificate isn't for `hostname` (web then answers with a temporary one), expires within 14 days, or has no intermediate certificates below it |
+
+Once the server uses these two files, `config diff` and `config apply` print an error as a warning on stderr and go on: the server keeps the certificate it has, and other changes needn't wait for a new one.
 
 ---
 
@@ -345,11 +376,11 @@ Applying update plan...
 
 | Property | Value |
 |----------|-------|
-| **Input** | None (rolls back to last snapshot) |
-| **Output** | Rollback progress |
-| **Side effects** | Restores DB snapshot, reverts container images |
+| **Input** | `[--restore-database]` (rolls back the last update) |
+| **Output** | Waits for the end of the rollback and prints the result. `--json`: `{ status: "success" \| "failed", job_id, error }` |
+| **Side effects** | Reverts container images and configuration. Restores the DB snapshot if the update changed the structure of the database, but only with `--restore-database` |
 | **Exit code 0** | Rollback successful |
-| **Exit code 1** | Rollback failed (**CRITICAL**) |
+| **Exit code 1** | Rollback failed (**CRITICAL**), there is no update to roll back, the database would have to go back and `--restore-database` is missing (nothing changes), or no result within 15 minutes |
 
 ---
 
@@ -395,11 +426,13 @@ Backup saved: /var/vectis/backups/vectis-20260328-120000.tar.gz (2.4 GB)
 
 | Property | Value |
 |----------|-------|
-| **Input** | Path to backup archive (required). `--confirm` flag required (destructive operation) |
-| **Output** | Restore progress; service restart notification |
-| **Side effects** | Stops all services, replaces all data, restarts services |
-| **Exit code 0** | Restore complete, all services healthy |
-| **Exit code 1** | Restore failed |
+| **Input** | Path to backup archive (required). `--confirm` flag required (destructive operation). `--skip-mail` leaves the mail on the server as it is |
+| **Output** | Restore progress; service restart notification; whether the backup had no mail in it; the release the server runs now, if it is older than this command. `--json`: `{ status, backup_path, mail_restored }` |
+| **Side effects** | Unpacks the mail on the mail volume. Then stops all services, replaces database, configuration (except `secrets.yaml`) and DKIM keys, adds the mail, has the server write its generated configuration for the restored data (Spec D.8a), and starts all services. The server runs the release the backup is from |
+| **Mail** | Added to what is there; nothing is deleted or overwritten. A message that was read or flagged since the backup counts as the same one. One that was deleted or moved to another folder comes back |
+| **Erasures** | The list of erased people (`erasure_tombstones`) keeps the entries the backup doesn't have, so the API repeats those erasures when it starts |
+| **Exit code 0** | Restore complete, configuration written, services started |
+| **Exit code 1** | Restore failed, the services are started again. Before the database is loaded nothing has changed; the load itself is all or nothing. After that, the message says what is restored already, and the same command again finishes the job. Or: Ctrl-C before the database is loaded; later the restore finishes. Or: another restore or `config apply` is running, nothing has changed. Or: everything is restored and the services run, but the server couldn't write its configuration. The message then says how to finish |
 
 ---
 
@@ -409,7 +442,7 @@ Backup saved: /var/vectis/backups/vectis-20260328-120000.tar.gz (2.4 GB)
 |----------|-------|
 | **Input** | `--name example.com` (required). Optional: `--max-mailboxes 50`, `--no-dkim`. (`--spam-threshold` was removed in v0.1.50 and exits 2 with guidance: the per-domain override is now a Pro setting made through the API or admin UI.) |
 | **Output** | Domain created; DKIM DNS record to add; deliverability reminder |
-| **Side effects** | Inserts domain in Postgres; generates DKIM keys; triggers Rspamd reload |
+| **Side effects** | Inserts domain in Postgres; generates DKIM keys; adds the domain to Rspamd's signing config and reloads Rspamd. If that last step fails (say, an update is running, or this command and the server are of different releases), the domain is added all the same and a warning on stderr says how to finish. The files it rewrites follow the current `config.yaml`, so an edit there that hasn't been applied yet can already take effect in them |
 | **Exit code 0** | Domain added |
 | **Exit code 1** | Error (domain already exists, invalid name, etc.) |
 
@@ -447,8 +480,8 @@ Check deliverability: vectis domain check example.com
 | Property | Value |
 |----------|-------|
 | **Input** | `--name example.com` (required), `--confirm` (required — destructive) |
-| **Output** | Removal confirmation; reminder to run `vectis config apply` |
-| **Side effects** | Deletes domain from Postgres. Refuses (exit 1) if mailboxes or aliases still exist |
+| **Output** | Removal confirmation |
+| **Side effects** | Deletes domain from Postgres; removes it from Rspamd's config and reloads Rspamd (if that fails, a warning on stderr says how to finish). Refuses (exit 1) if mailboxes or aliases still exist |
 | **Exit code 0** | Domain removed |
 | **Exit code 1** | Error (not found, mailboxes/aliases present, `--confirm` omitted) |
 | **Exit code 2** | `--name` missing |

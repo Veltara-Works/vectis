@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/valkey-io/valkey-go"
 
@@ -952,44 +955,114 @@ func (o *Orchestrator) ApplyWithJobID(ctx context.Context, jobID string) (string
 	return jobID, nil
 }
 
-// Rollback reverts to the previous state using the 5-phase rollback sequence
-// per Spec D.7. Can be triggered manually or automatically by Apply.
-func (o *Orchestrator) Rollback(ctx context.Context) (string, error) {
-	return o.RollbackWithJobID(ctx, types.NewUUIDv7())
+// ErrNothingToRollBack means that no update is on record that a rollback can undo.
+var ErrNothingToRollBack = errors.New("there is no update to roll back")
+
+// DatabaseRestoreError means that a rollback would also put the database back, and
+// that nobody has agreed to that yet.
+type DatabaseRestoreError struct{ Snapshot time.Time }
+
+func (e *DatabaseRestoreError) Error() string {
+	return "the update changed the structure of the database, so a rollback also puts the database back to " +
+		e.Snapshot.UTC().Format("2 January 2006, 15:04 UTC") + ", just before the update. " +
+		"Accounts, passwords and settings that were changed since then are lost. The mail stays"
 }
 
-// RollbackWithJobID is like Rollback but uses a pre-generated job ID.
-func (o *Orchestrator) RollbackWithJobID(ctx context.Context, jobID string) (string, error) {
+// StartRollback starts a rollback in the background, by the 5-phase sequence of
+// Spec D.7. It returns nil as soon as the state is rolling_back, or else the reason
+// why the rollback didn't start: a DatabaseRestoreError unless restoreDB is set.
+func (o *Orchestrator) StartRollback(jobID string, restoreDB bool) error {
+	started := make(chan error, 1)
+	go func() {
+		err := o.rollback(context.Background(), jobID, restoreDB, func() { started <- nil })
+		var ask *DatabaseRestoreError
+		if err != nil && !errors.Is(err, ErrNothingToRollBack) && !errors.As(err, &ask) {
+			o.logger.Error("rollback failed", "job_id", jobID, "error", err)
+		}
+		select {
+		case started <- err: // it didn't start
+		default:
+		}
+	}()
+	return <-started
+}
+
+// rollbackTarget returns the update that a rollback undoes.
+func (o *Orchestrator) rollbackTarget(ctx context.Context) (*OperationRecord, error) {
+	update, err := o.sm.LastUpdate(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNothingToRollBack
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find the last update: %w", err)
+	}
+	if _, err := os.Stat(*update.SnapshotPath); err != nil {
+		return nil, fmt.Errorf("%w: the snapshot of the last one is gone (%s)", ErrNothingToRollBack, *update.SnapshotPath)
+	}
+	return update, nil
+}
+
+// databaseChanged tells whether the database has another structure than in the
+// snapshot from before the update. If not, the previous version can work with it
+// as it is.
+func (o *Orchestrator) databaseChanged(ctx context.Context, snapshotPath string) (bool, error) {
+	before, err := snapshotSchema(snapshotPath)
+	if err != nil {
+		return false, err
+	}
+	var now string
+	if err := o.db.QueryRow(ctx, `SELECT version || E'\t' || left(dirty::text, 1) FROM schema_migrations`).Scan(&now); err != nil {
+		return false, fmt.Errorf("read the version of the database: %w", err)
+	}
+	return now != before, nil
+}
+
+// rollback runs a manual rollback and calls started once the state is rolling_back.
+func (o *Orchestrator) rollback(ctx context.Context, jobID string, restoreDB bool, started func()) error {
 	release, err := o.acquireAdvisoryLock(ctx)
 	if err != nil {
-		return "", fmt.Errorf("orchestrator busy: %w", err)
+		return fmt.Errorf("orchestrator busy: %w", err)
 	}
 	defer release()
 
 	if !o.sm.State().CanRollback() {
-		return "", &ErrInvalidTransition{From: o.sm.State(), Op: "rollback"}
+		return &ErrInvalidTransition{From: o.sm.State(), Op: "rollback"}
 	}
 
-	// Find the most recent snapshot. Config-apply recreates (#262) are not
-	// version operations and carry no snapshot, so they are skipped.
-	lastOp, err := o.sm.LastVersionOperation(ctx)
+	update, err := o.rollbackTarget(ctx)
 	if err != nil {
-		return "", fmt.Errorf("find last operation for rollback: %w", err)
+		return err
 	}
-
-	if lastOp.SnapshotPath == nil || *lastOp.SnapshotPath == "" {
-		return "", fmt.Errorf("no snapshot available for rollback")
+	snapshotPath := *update.SnapshotPath
+	changed, err := o.databaseChanged(ctx, snapshotPath)
+	if err != nil {
+		return err
 	}
-	snapshotPath := *lastOp.SnapshotPath
+	if changed && !restoreDB {
+		return &DatabaseRestoreError{Snapshot: update.StartedAt}
+	}
+	if !changed {
+		// A second time would only bring back the configuration files from before the
+		// update, without the domains that have been added since the first time. (Before
+		// v0.1.72 a rollback left the database as it was; then there is work left.)
+		done, err := o.sm.rolledBack(ctx, update)
+		if err != nil {
+			return err
+		}
+		if done {
+			return fmt.Errorf("%w: the last one has been rolled back already", ErrNothingToRollBack)
+		}
+	}
 
 	// Record the rollback operation.
-	opID, err := o.sm.RecordOperation(ctx, "rollback", "running", lastOp.ConfigHash, nil, lastOp.ContainerVersions)
+	opID, err := o.sm.RecordOperation(ctx, "rollback", "running", update.ConfigHash, nil, update.ContainerVersions)
 	if err != nil {
-		return "", fmt.Errorf("record rollback operation: %w", err)
+		return fmt.Errorf("record rollback operation: %w", err)
 	}
 
 	if err := o.sm.Transition(ctx, StateRollingBack); err != nil {
-		return "", err
+		_ = o.sm.CompleteOperation(ctx, opID, "failed", "", err.Error())
+		return err
 	}
 
 	o.mu.Lock()
@@ -1001,13 +1074,11 @@ func (o *Orchestrator) RollbackWithJobID(ctx context.Context, jobID string) (str
 		SnapshotPath: snapshotPath,
 	}
 	o.mu.Unlock()
-
-	rollbackCtx, cancel := context.WithTimeout(ctx, o.cfg.RollbackTimeout)
-	defer cancel()
+	started()
 
 	o.logger.Info("starting manual rollback", "job_id", jobID, "snapshot", snapshotPath)
 
-	if err := o.doRollback(rollbackCtx, snapshotPath); err != nil {
+	if err := o.doRollback(ctx, snapshotPath); err != nil {
 		// CRITICAL: rollback itself failed.
 		o.logger.Error("CRITICAL: rollback failed, manual intervention required",
 			"job_id", jobID,
@@ -1023,14 +1094,14 @@ func (o *Orchestrator) RollbackWithJobID(ctx context.Context, jobID string) (str
 		o.lastOp.Error = err.Error()
 		o.mu.Unlock()
 
-		return jobID, fmt.Errorf("CRITICAL: rollback failed: %w", err)
+		return fmt.Errorf("CRITICAL: rollback failed: %w", err)
 	}
 
 	// Rollback succeeded.
 	_ = o.sm.CompleteOperation(ctx, opID, "rolled_back", snapshotPath, "")
 
 	if err := o.sm.Transition(ctx, StateIdle); err != nil {
-		return "", fmt.Errorf("transition to idle after rollback: %w", err)
+		return fmt.Errorf("transition to idle after rollback: %w", err)
 	}
 
 	o.mu.Lock()
@@ -1040,7 +1111,7 @@ func (o *Orchestrator) RollbackWithJobID(ctx context.Context, jobID string) (str
 	o.mu.Unlock()
 
 	o.logger.Info("rollback complete", "job_id", jobID)
-	return jobID, nil
+	return nil
 }
 
 // doRollback executes the internal 5-phase rollback sequence (Spec D.7).
@@ -1051,6 +1122,11 @@ func (o *Orchestrator) RollbackWithJobID(ctx context.Context, jobID string) (str
 // attempt to restart the services we stopped so the stack doesn't end up half
 // down (see Phase 3 E2E findings, 2026-04-18).
 func (o *Orchestrator) doRollback(ctx context.Context, snapshotPath string) error {
+	// Its own time limit (Spec D.5): that of the update may be what has run out.
+	withoutLimit := context.WithoutCancel(ctx)
+	ctx, cancel := context.WithTimeout(withoutLimit, o.cfg.RollbackTimeout)
+	defer cancel()
+
 	// Phase 1: Stop non-data services. Postgres + valkey keep running.
 	o.logger.Info("rollback phase 1: stopping services (keeping data services up)")
 	stopOrder := NonDataStopOrder()
@@ -1064,7 +1140,9 @@ func (o *Orchestrator) doRollback(ctx context.Context, snapshotPath string) erro
 		o.logger.Error("rollback phase failed, attempting to restart stopped services",
 			"cause", cause,
 		)
-		if startErr := o.docker.StartServices(ctx, NonDataStartOrder()); startErr != nil {
+		startCtx, cancel := context.WithTimeout(withoutLimit, o.cfg.RollbackTimeout)
+		defer cancel()
+		if startErr := o.docker.StartServices(startCtx, NonDataStartOrder()); startErr != nil {
 			o.logger.Error("recovery restart failed — manual intervention required",
 				"restart_error", startErr,
 			)
@@ -1074,10 +1152,29 @@ func (o *Orchestrator) doRollback(ctx context.Context, snapshotPath string) erro
 		return cause
 	}
 
-	// Phase 2: Restore database from snapshot.
-	o.logger.Info("rollback phase 2: restoring database", "snapshot", snapshotPath)
-	if err := o.snap.RestoreSnapshot(ctx, snapshotPath); err != nil {
-		return recover(fmt.Errorf("rollback restore database: %w", err))
+	// Phase 2: Restore database from snapshot, but only if the update has changed
+	// its structure. Otherwise the previous version works with it as it is, and
+	// nothing that was changed since the update gets lost.
+	changed, err := o.databaseChanged(ctx, snapshotPath)
+	if err != nil {
+		return recover(fmt.Errorf("rollback compare database: %w", err))
+	}
+	if changed {
+		o.logger.Info("rollback phase 2: restoring database", "snapshot", snapshotPath)
+		// The history goes back too, to a time when the update had no snapshot yet.
+		history, err := o.sm.operationsSince(ctx, snapshotPath)
+		if err != nil {
+			return recover(fmt.Errorf("rollback: %w", err))
+		}
+		if err := o.snap.RestoreSnapshot(ctx, snapshotPath); err != nil {
+			return recover(fmt.Errorf("rollback restore database: %w", err))
+		}
+		o.db.Reset() // the open connections know the old tables
+		if err := o.sm.putOperations(ctx, history); err != nil {
+			o.logger.Warn("rollback: the history of updates is incomplete", "error", err)
+		}
+	} else {
+		o.logger.Info("rollback phase 2: the update did not change the structure of the database, it stays as it is")
 	}
 
 	// Phase 3: Restore the pre-Apply compose file (if Apply rewrote it), then
@@ -1130,11 +1227,24 @@ func (o *Orchestrator) doRollback(ctx context.Context, snapshotPath string) erro
 	return nil
 }
 
-// failApply is a helper that transitions to failed state and records the error.
+// failApply is a helper that transitions to failed state and records the error. The
+// time of the update may be over, so this has its own.
 func (o *Orchestrator) failApply(ctx context.Context, opID, jobID, errMsg string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+
 	o.logger.Error("apply failed", "job_id", jobID, "error", errMsg)
 	o.sm.SetState(ctx, StateFailed)
-	_ = o.sm.CompleteOperation(ctx, opID, "failed", "", errMsg)
+
+	// If there is a snapshot, the update has changed something, and its rollback has
+	// failed too. The next one needs the snapshot.
+	var snapshotPath string
+	if op := o.LastOperation(); op != nil {
+		snapshotPath = op.SnapshotPath
+	}
+	if err := o.sm.CompleteOperation(ctx, opID, "failed", snapshotPath, errMsg); err != nil {
+		o.logger.Error("failed to record the failed update", "op_id", opID, "error", err)
+	}
 
 	o.mu.Lock()
 	now := time.Now().UTC()

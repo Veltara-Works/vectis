@@ -53,6 +53,18 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
   return json.data as T
 }
 
+export interface CertHealth {
+  status: 'valid' | 'expiring' | 'temporary' | 'expired'
+  subject?: string
+  days_left?: number // absent on the last day
+}
+
+export interface Health {
+  status: string
+  services: Record<string, { status: string; response_ms: number; error?: string }>
+  tls?: { web?: CertHealth; mail?: CertHealth } // absent until the first check
+}
+
 export interface StarterLimits {
   over_limit: boolean // on Starter and above its limits
   domains: number
@@ -258,7 +270,7 @@ export const api = {
   // probes=true also checks postfix, dovecot, rspamd and traefik over the
   // network (cached ~15 s server-side); they never change the overall status.
   health: (probes = false) =>
-    request<{ status: string; services: Record<string, { status: string; response_ms: number; error?: string }> }>('GET', probes ? '/health?probes=1' : '/health'),
+    request<Health>('GET', probes ? '/health?probes=1' : '/health'),
 
   // Domains
   listDomains: () => request<Array<{
@@ -397,6 +409,7 @@ export const api = {
       current_operation?: string;
       last_operation?: string;
       current_step?: string;
+      error?: string; // why the last operation failed
       // Set during rc36+ orchestrator self-replace window — RFC3339 timestamp
       // of when the helper container is expected to have finished recreating
       // the orchestrator. UI renders a countdown banner while this is in the
@@ -422,8 +435,8 @@ export const api = {
     }>('POST', '/orchestrator/plan'),
   orchestratorApply: (force?: boolean) =>
     request<{ message: string; steps?: Array<{ service: string; status: string }> }>('POST', `/orchestrator/apply${force ? '?force=true' : ''}`),
-  orchestratorRollback: () =>
-    request<{ message: string }>('POST', '/orchestrator/rollback'),
+  orchestratorRollback: (restoreDatabase = false) =>
+    request<{ status: string; job_id?: string }>('POST', '/orchestrator/rollback', { restore_database: restoreDatabase }),
   orchestratorHistory: () =>
     request<Array<{
       id: string; action: string; status: string; plan_summary?: string;
@@ -519,8 +532,6 @@ export const api = {
     request<Array<{ path: string; name: string; size: number; created_at: string }>>('GET', '/backup/list'),
   backupStatus: (jobId: string) =>
     request<{ id: string; status: string; error?: string; started_at: string; completed_at?: string }>('GET', `/backup/status/${jobId}`),
-  backupRestore: (id: string) =>
-    request<{ message?: string }>('POST', `/backup/restore/${id}`, undefined, { 'X-Confirm-Restore': 'true' }),
   backupGetSettings: () =>
     request<{ enabled: boolean; schedule: string; timezone: string; retain_days: number; from_db: boolean; next_run?: string }>('GET', '/backup/settings'),
   backupUpdateSettings: (s: { enabled: boolean; schedule: string; timezone: string; retain_days: number }) =>

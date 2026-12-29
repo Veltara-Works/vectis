@@ -204,6 +204,8 @@ func runValidate(cmd *cobra.Command, args []string) error {
 	// Run semantic validation on the loaded configuration.
 	var errs []validateError
 	errs = append(errs, validateConfig(cfg)...)
+	certErrs, _ := checkOwnCert(cfg, time.Now())
+	errs = append(errs, certErrs...)
 	errs = append(errs, validateSecrets(secrets)...)
 	warns := validateWarnings(cfg, secrets)
 
@@ -261,19 +263,7 @@ func validateConfig(cfg *config.VectisConfig) []validateError {
 				Message: "required when tls.provider is letsencrypt",
 			})
 		}
-	case "custom":
-		if cfg.TLS.CertPath == "" {
-			errs = append(errs, validateError{
-				Field:   "tls.cert_path",
-				Message: "required when tls.provider is custom",
-			})
-		}
-		if cfg.TLS.KeyPath == "" {
-			errs = append(errs, validateError{
-				Field:   "tls.key_path",
-				Message: "required when tls.provider is custom",
-			})
-		}
+	case "custom": // see checkOwnCert
 	case "":
 		errs = append(errs, validateError{
 			Field:   "tls.provider",
@@ -486,7 +476,7 @@ func validateSecrets(secrets *config.VectisSecrets) []validateError {
 // validators (such as the bring-your-own-key Spamhaus notice, #260). The CLI's
 // own checks above produce the errors; warnings never change the exit code.
 func validateWarnings(cfg *config.VectisConfig, secrets *config.VectisSecrets) []validateError {
-	var warns []validateError
+	_, warns := checkOwnCert(cfg, time.Now())
 	for _, r := range []*config.ValidationResult{config.ValidateConfig(cfg), config.ValidateSecrets(secrets)} {
 		for _, w := range r.Warnings {
 			warns = append(warns, validateError{Field: w.Field, Message: w.Message})
@@ -526,6 +516,7 @@ func runDiff(cmd *cobra.Command, args []string) error {
 	// Validate config.
 	var valErrs []validateError
 	valErrs = append(valErrs, validateConfig(cfg)...)
+	valErrs = append(valErrs, blockingCertErrors(cmd, cfg)...)
 	valErrs = append(valErrs, validateSecrets(secrets)...)
 	if len(valErrs) > 0 {
 		if jsonOutput {
@@ -686,6 +677,7 @@ func runApply(cmd *cobra.Command, args []string) error {
 	// Validate config.
 	var valErrs []validateError
 	valErrs = append(valErrs, validateConfig(cfg)...)
+	valErrs = append(valErrs, blockingCertErrors(cmd, cfg)...)
 	valErrs = append(valErrs, validateSecrets(secrets)...)
 	if len(valErrs) > 0 {
 		if jsonOutput {

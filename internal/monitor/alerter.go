@@ -19,6 +19,23 @@ import (
 
 const dedupWindow = 15 * time.Minute
 
+// certRepeat is how often a certificate warning repeats while nothing changes. It
+// starts two weeks ahead, so every 15 minutes would be over a thousand emails.
+const certRepeat = 24 * time.Hour
+
+// repeatAfter is how long an alert that keeps firing waits until it is sent
+// again; 0 sends it every time.
+func repeatAfter(service, severity string) time.Duration {
+	switch {
+	case service == "tls":
+		return certRepeat
+	case strings.EqualFold(severity, "CRITICAL"):
+		return 0
+	default:
+		return dedupWindow
+	}
+}
+
 // emailSendTimeout bounds the whole SMTP exchange (dial + envelope + data). The
 // monitor loop dispatches alert email synchronously on a single goroutine, so an
 // unbounded net/smtp.SendMail against a hung Postfix would stall the ticker and
@@ -77,10 +94,24 @@ type webhookPayload struct {
 	SuggestedAction string `json:"suggested_action"`
 }
 
+// covers reports whether recent still stands for the same alert now: it is open,
+// or it was sent so recently that the service is just flapping. After that, an
+// alert that comes back is news.
+func covers(recent *repository.AlertEntry, now time.Time) bool {
+	return recent != nil && (recent.ResolvedAt == nil || now.Sub(recent.SentAt) < dedupWindow)
+}
+
+// alertStore is the part of repository.AlertRepo the alerter uses.
+type alertStore interface {
+	FindRecent(ctx context.Context, dedupKey string, within time.Duration) (*repository.AlertEntry, error)
+	Log(ctx context.Context, severity, service, message, dedupKey string) error
+	Resolve(ctx context.Context, dedupKey string) (int64, error)
+}
+
 // Alerter dispatches alerts via email and/or webhook and records them for
 // deduplication.
 type Alerter struct {
-	alerts     *repository.AlertRepo
+	alerts     alertStore
 	emailCfg   config.AlertEmailConfig
 	webhookCfg config.AlertWebhookConfig
 	hostname   string
@@ -119,28 +150,30 @@ func internalSMTPHost(addr string) string {
 	return addr
 }
 
-// emailReady reports whether email delivery has a chance of succeeding.
+// EmailReady reports whether email delivery has a chance of succeeding.
 // Gate every Send/Resolve path through this so we don't dial an empty
 // host or send to zero recipients.
-func (a *Alerter) emailReady() bool {
+func (a *Alerter) EmailReady() bool {
 	return a.emailCfg.Enabled && a.emailCfg.SMTPHost != "" && len(a.emailCfg.Recipients) > 0
 }
 
-// Send dispatches an alert through configured channels. It deduplicates by
-// checking whether the same dedup key was sent within the last 15 minutes.
-// CRITICAL severity bypasses dedup and is always sent immediately.
-func (a *Alerter) Send(ctx context.Context, severity, service, message string) {
+func (a *Alerter) webhookReady() bool {
+	return a.webhookCfg.Enabled && a.webhookCfg.URL != ""
+}
+
+// Send dispatches an alert through configured channels and reports whether it
+// did. An alert that keeps firing is repeated only as often as repeatAfter says.
+func (a *Alerter) Send(ctx context.Context, severity, service, message string) bool {
 	dedupKey := dedupKeyFor(service, severity)
 
-	// Dedup check: skip if same alert was sent recently (except CRITICAL).
-	if !strings.EqualFold(severity, "CRITICAL") {
-		recent, err := a.alerts.FindRecent(ctx, dedupKey, dedupWindow)
+	if wait := repeatAfter(service, severity); wait > 0 {
+		recent, err := a.alerts.FindRecent(ctx, dedupKey, wait)
 		if err != nil {
 			a.logger.Error("alert dedup lookup failed", "error", err)
 			// Proceed with sending rather than silently dropping.
-		} else if recent != nil {
+		} else if covers(recent, time.Now()) {
 			a.logger.Debug("alert deduplicated", "dedup_key", dedupKey, "last_sent", recent.SentAt)
-			return
+			return false
 		}
 	}
 
@@ -152,12 +185,13 @@ func (a *Alerter) Send(ctx context.Context, severity, service, message string) {
 	suggestedAction := suggestAction(service)
 
 	// Send via email.
-	if a.emailReady() {
-		a.sendEmail(severity, service, message, suggestedAction)
+	if a.EmailReady() && !a.sendEmail(severity, service, message, suggestedAction) &&
+		repeatAfter(service, severity) > dedupWindow {
+		a.Undelivered(ctx, service)
 	}
 
 	// Send via webhook.
-	if a.webhookCfg.Enabled && a.webhookCfg.URL != "" {
+	if a.webhookReady() {
 		a.sendWebhook(ctx, severity, service, message, suggestedAction)
 	}
 
@@ -166,6 +200,21 @@ func (a *Alerter) Send(ctx context.Context, severity, service, message string) {
 		"service", service,
 		"message", message,
 	)
+	return true
+}
+
+// Undelivered notes that the email about a service could not be sent. An alert that
+// repeats once a day is then sent again at one of the next checks instead, unless
+// it reached somebody through the webhook.
+func (a *Alerter) Undelivered(ctx context.Context, service string) {
+	if a.webhookReady() {
+		return
+	}
+	for _, key := range serviceResolveKeys(service) {
+		if _, err := a.alerts.Resolve(ctx, key); err != nil {
+			a.logger.Error("failed to close an alert that was not delivered", "dedup_key", key, "error", err)
+		}
+	}
 }
 
 // Resolve marks an alert condition as resolved and sends a recovery
@@ -210,11 +259,11 @@ func (a *Alerter) resolve(ctx context.Context, dedupKey string, notify bool) {
 
 	recoveryMsg := fmt.Sprintf("RESOLVED: %s is now healthy", service)
 
-	if a.emailReady() {
+	if a.EmailReady() {
 		a.sendEmail("INFO", service, recoveryMsg, "No action required.")
 	}
 
-	if a.webhookCfg.Enabled && a.webhookCfg.URL != "" {
+	if a.webhookReady() {
 		a.sendWebhook(ctx, "INFO", service, recoveryMsg, "No action required.")
 	}
 
@@ -244,7 +293,8 @@ func (a *Alerter) ResolveServiceExcept(ctx context.Context, service, keepSeverit
 
 // sendEmail sends an alert to alerts.email.smtp_host (normally the bundled
 // Postfix's internal listener, vectis-postfix:10587).
-func (a *Alerter) sendEmail(severity, service, message, suggestedAction string) {
+// sendEmail reports whether the mail server took the email.
+func (a *Alerter) sendEmail(severity, service, message, suggestedAction string) bool {
 	from := fmt.Sprintf("vectis@%s", a.hostname)
 	subject := fmt.Sprintf("[Vectis %s] %s — %s", severity, service, a.hostname)
 
@@ -269,7 +319,9 @@ func (a *Alerter) sendEmail(severity, service, message, suggestedAction string) 
 			"error", err,
 			"recipients", a.emailCfg.Recipients,
 		)
+		return false
 	}
+	return true
 }
 
 // sendMailWithTimeout is a deadline-bounded replacement for smtp.SendMail (which
@@ -405,7 +457,7 @@ func suggestAction(service string) string {
 	case "queue":
 		return "Check mail queue: docker exec vectis-postfix postqueue -p"
 	case "tls":
-		return "Check TLS certificate and renewal: vectis tls status"
+		return "Check the certificate: vectis tls status. With Let's Encrypt, the reason a renewal failed is in: vectis logs traefik"
 	case "backup", "backup-run":
 		return "Check backup status and logs: vectis backup list; vectis logs api"
 	default:

@@ -42,7 +42,7 @@ type spamListResponse struct {
 //   - scope ∈ {email, domain}
 //   - pattern non-empty after trim+lowercase
 //   - scope=email → pattern must contain exactly one '@' with non-empty parts
-//   - scope=domain → pattern must match validDomainRe
+//   - scope=domain → pattern must be a ValidDomainName
 //
 // Returns 201 + the created entry on success. Returns 409 if a row with
 // the same (domain, kind, scope, pattern) tuple already exists.
@@ -253,7 +253,7 @@ func (s *Server) handleDeleteSpamListEntry(w http.ResponseWriter, r *http.Reques
 // validity check: spam patterns are written verbatim into rspamd multimap files
 // as "domain:pattern", one per line, so an unvalidated local part containing a
 // newline (or the ':' field separator) would inject arbitrary allow/block map
-// entries. The host side is already constrained by validDomainRe (audit #118/168).
+// entries. The host side is already constrained by ValidDomainName (audit #118/168).
 var validSpamLocalPartRe = regexp.MustCompile(`^[a-z0-9._%+\-]+$`)
 
 // isValidSpamPattern checks scope-specific pattern shape. scope is assumed
@@ -271,9 +271,9 @@ func isValidSpamPattern(scope, pattern string) bool {
 		if !validSpamLocalPartRe.MatchString(local) || host == "" {
 			return false
 		}
-		return validDomainRe.MatchString(host)
+		return repository.ValidDomainName(host)
 	case "domain":
-		return validDomainRe.MatchString(pattern)
+		return repository.ValidDomainName(pattern)
 	}
 	return false
 }
@@ -299,7 +299,7 @@ const (
 //
 // The result is written verbatim into an rspamd map line, so it must never
 // contain whitespace or a separator: every accepted form is canonicalised
-// (netip) or charset-constrained (validDomainRe).
+// (netip) or charset-constrained (ValidDomainName).
 func normalizeExceptionNetwork(network string) (string, string, string) {
 	n, code, msg := normalizeExceptionNetworkForm(network)
 	// The result becomes one field of an rspamd map line: whatever the form,
@@ -343,7 +343,7 @@ func normalizeExceptionNetworkForm(network string) (string, string, string) {
 	if strings.HasPrefix(n, ".") {
 		return "", "NETWORK_TOO_BROAD", "hostname suffixes aren't supported (a suffix such as .com.au would let anyone with a domain under it through); use an IP, a range, or exact hostnames"
 	}
-	if !validDomainRe.MatchString(n) {
+	if !repository.ValidDomainName(n) {
 		return "", "INVALID_NETWORK", "network must be an IP address, a CIDR, or a hostname"
 	}
 	return n, "", ""

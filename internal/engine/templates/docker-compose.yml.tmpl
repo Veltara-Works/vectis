@@ -592,10 +592,14 @@ services:
         max-size: "{{ .Logging.MaxSizeMB }}m"
         max-file: "{{ .Logging.MaxFiles }}"
 {{ end }}
-{{ if eq .TLS.Provider "letsencrypt" }}
+{{ if or (eq .TLS.Provider "letsencrypt") (eq .TLS.Provider "custom") }}
   # Mail-cert extractor: mirrors the Let's Encrypt cert Traefik already
   # holds for {{ .Hostname }} from traefik-acme/acme.json into the
   # mail-certs volume, then reloads postfix + dovecot.
+  #
+  # With tls.provider custom it copies your own certificate (tls.cert_path,
+  # tls.key_path) there instead, and into the traefik-acme volume for Traefik,
+  # which it restarts: Traefik doesn't notice a changed certificate file.
   #
   # Replaces the old acme.sh sidecar (broken on non-Cloudflare installs
   # since it landed — see deferred-items.md §10 GA Blocker #6). Traefik
@@ -614,7 +618,7 @@ services:
     # change. Even the `dev` profile (32m) is generous headroom.
     mem_limit: {{ .Resources.CertExtractorMemLimit }}
     volumes:
-      - traefik-acme:/var/traefik/acme:ro
+      - traefik-acme:/var/traefik/acme{{ if eq .TLS.Provider "letsencrypt" }}:ro{{ end }}
       - mail-certs:/etc/ssl/mail
       # Docker socket lets the extractor `docker exec` a reload in
       # postfix/dovecot when the cert rotates. Scope is
@@ -622,6 +626,23 @@ services:
       # write operations) — blast radius comparable to the old acme.sh
       # sidecar which also had the socket for its deploy hook.
       - /var/run/docker.sock:/var/run/docker.sock
+{{- if eq .TLS.Provider "custom" }}
+{{- range .TLS.CertFolders }}
+      - type: bind
+        source: {{ composeString . }}
+        target: {{ composeString ($.TLS.InExtractor .) }}
+        read_only: true
+        bind:
+          create_host_path: true
+{{- end }}
+    entrypoint: ["vectis", "tls", "copy-custom"]
+    command:
+      - --cert
+      - {{ composeString (.TLS.InExtractor .TLS.CertPath) }}
+      - --key
+      - {{ composeString (.TLS.InExtractor .TLS.KeyPath) }}
+      - --hostname={{ .Hostname }}
+{{- else }}
     command:
       - --acme-json=/var/traefik/acme/acme.json
       - --hostname={{ .Hostname }}
@@ -629,6 +650,7 @@ services:
       - --reload-postfix=vectis-postfix
       - --reload-dovecot=vectis-dovecot
       - --watch
+{{- end }}
     depends_on:
       traefik:
         condition: service_healthy

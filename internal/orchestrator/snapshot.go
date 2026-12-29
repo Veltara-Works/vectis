@@ -1,8 +1,11 @@
 package orchestrator
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -10,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Veltara-Works/vectis/internal/database"
 )
 
 // SnapshotManager handles pg_dump snapshot creation and restoration.
@@ -17,14 +22,17 @@ import (
 type SnapshotManager struct {
 	cfg    Config
 	logger *slog.Logger
+	load   func(context.Context, io.Reader) error
 }
 
 // NewSnapshotManager creates a SnapshotManager.
 func NewSnapshotManager(cfg Config, logger *slog.Logger) *SnapshotManager {
-	return &SnapshotManager{
+	sm := &SnapshotManager{
 		cfg:    cfg,
 		logger: logger,
 	}
+	sm.load = sm.loadInContainer
+	return sm
 }
 
 // SnapshotInfo describes a snapshot file on disk.
@@ -96,43 +104,50 @@ func (sm *SnapshotManager) CreateSnapshot(ctx context.Context) (string, error) {
 	return snapshotPath, nil
 }
 
-// RestoreSnapshot restores a database from a snapshot file using psql.
-// This drops existing objects (via --clean in the dump) and re-creates them.
+// RestoreSnapshot replaces the whole database with a snapshot. After an error the
+// database is as it was.
 func (sm *SnapshotManager) RestoreSnapshot(ctx context.Context, snapshotPath string) error {
-	// Verify the snapshot file exists.
-	if _, err := os.Stat(snapshotPath); err != nil {
-		return fmt.Errorf("snapshot file not found: %w", err)
-	}
-
-	sm.logger.Info("restoring database from snapshot",
-		"path", snapshotPath,
-		"database", sm.cfg.DBName,
-	)
-
-	args := []string{
-		"--host", sm.cfg.DBHost,
-		"--port", fmt.Sprintf("%d", sm.cfg.DBPort),
-		"--username", sm.cfg.DBUser,
-		"--dbname", sm.cfg.DBName,
-		"--no-password",
-		"--single-transaction",
-		"--file", snapshotPath,
-	}
-
-	cmd := exec.CommandContext(ctx, "psql", args...)
-	cmd.Env = append(os.Environ(), fmt.Sprintf("PGPASSWORD=%s", sm.cfg.DBPassword))
-
-	output, err := cmd.CombinedOutput()
+	f, err := os.Open(snapshotPath)
 	if err != nil {
-		sm.logger.Error("psql restore failed",
-			"error", err,
-			"output", string(output),
-		)
-		return fmt.Errorf("psql restore failed: %w: %s", err, string(output))
+		return fmt.Errorf("open snapshot: %w", err)
 	}
-
+	defer f.Close()
+	sm.logger.Info("restoring database from snapshot", "path", snapshotPath, "database", sm.cfg.DBName)
+	if err := sm.load(ctx, f); err != nil {
+		sm.logger.Error("loading the snapshot failed", "error", err)
+		return fmt.Errorf("load snapshot, the database is unchanged: %w", err)
+	}
 	sm.logger.Info("snapshot restored", "path", snapshotPath)
 	return nil
+}
+
+// loadInContainer loads a snapshot as the superuser, see database.LoadDump.
+func (sm *SnapshotManager) loadInContainer(ctx context.Context, snapshot io.Reader) error {
+	return database.LoadDump(database.ContainerPSQL(ctx, containerName("postgres"), "postgres", sm.cfg.DBName, ""), snapshot)
+}
+
+// snapshotSchema returns which structure the database has in a snapshot: the row of
+// schema_migrations, version and dirty flag, such as "29\tf".
+func snapshotSchema(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("open snapshot: %w", err)
+	}
+	defer f.Close()
+	r := bufio.NewReader(f) // not a Scanner: a row of the database can be very long
+	for next := false; ; {
+		line, err := r.ReadString('\n')
+		if next && line != "\\.\n" && err == nil {
+			return strings.TrimSuffix(line, "\n"), nil
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", fmt.Errorf("read snapshot: %w", err)
+		}
+		if next || err != nil {
+			return "", fmt.Errorf("snapshot %s doesn't say which version of the database it has", path)
+		}
+		next = strings.HasPrefix(line, "COPY public.schema_migrations (version, dirty) FROM stdin")
+	}
 }
 
 // ListSnapshots returns all snapshot files in the snapshot directory, sorted

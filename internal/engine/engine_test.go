@@ -868,20 +868,49 @@ func serviceBlock(compose, name string) string {
 }
 
 func TestDKIMSigningConf(t *testing.T) {
-	files, _ := Generate(testData())
-	var dkimConf string
+	data := testData()
+	key := strPtr("/var/vectis/dkim/x/s.key")
+	data.Domains = append(data.Domains,
+		repository.Domain{ID: "d2", Name: "News.Example.net", Active: true, DKIMEnabled: true, DKIMSelector: "s2", DKIMKeyPath: key},
+		repository.Domain{ID: "d3", Name: "off.example.net", Active: true, DKIMSelector: "s3", DKIMKeyPath: key},
+		repository.Domain{ID: "d4", Name: "idle.example.net", DKIMEnabled: true, DKIMSelector: "s4", DKIMKeyPath: key})
+	files, err := Generate(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var conf string
 	for _, f := range files {
 		if f.RelPath == "rspamd/dkim_signing.conf" {
-			dkimConf = string(f.Content)
+			conf = string(f.Content)
 			break
 		}
 	}
 
-	if !strings.Contains(dkimConf, "example.com") {
-		t.Error("dkim_signing.conf should contain example.com")
+	for _, want := range []string{"example.com {", `selector = "202603";`, "news.example.net {", `selector = "s2";`} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("dkim_signing.conf should contain %q", want)
+		}
 	}
-	if !strings.Contains(dkimConf, "202603") {
-		t.Error("dkim_signing.conf should contain selector 202603")
+	for _, not := range []string{"off.example.net", "idle.example.net"} {
+		if strings.Contains(conf, not) {
+			t.Errorf("dkim_signing.conf should not contain %s: signing is off or the domain is inactive", not)
+		}
+	}
+
+	// The signing function reaches rspamd as a multi-line string. A variable or a
+	// template marker in it would be expanded, or an early end cut it short.
+	_, rest, ok := strings.Cut(conf, "sign_condition = <<EOD\n")
+	fn, end, ok2 := strings.Cut(rest, "\nEOD;\n")
+	if !ok || !ok2 || strings.TrimSpace(end) != "" {
+		t.Fatalf("sign_condition is not the multi-line string at the end of the file:\n%s", conf)
+	}
+	if !strings.HasPrefix(fn, "return function(task)\n") || !strings.HasSuffix(fn, "\nend") {
+		t.Errorf("sign_condition must be a chunk that returns one function, got:\n%s", fn)
+	}
+	for _, not := range []string{"$", "{{", "{%", "{=", "{#", "EOD"} {
+		if strings.Contains(fn, not) {
+			t.Errorf("sign_condition must not contain %q", not)
+		}
 	}
 }
 

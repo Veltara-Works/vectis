@@ -46,7 +46,7 @@ Auth column legend used throughout: `none` = public; `session` = signed admin se
 
 | Method | Endpoint | Purpose | Auth |
 |--------|----------|---------|------|
-| GET | /api/v1/health | System health summary: `status` (from Postgres + Valkey only; 503 when either is down) and per-service rows. `?probes=1` also probes postfix (`220` on :25), dovecot (`* OK` on :143), rspamd (milter OPTNEG on :11332) and traefik (`/ping`) over the network, 1 s timeout each, cached 15 s; these rows carry `error` when unhealthy and never change `status` (#264) | none |
+| GET | /api/v1/health | System health summary: `status` (from Postgres + Valkey only; 503 when either is down) and per-service rows. `?probes=1` also probes postfix (`220` on :25), dovecot (`* OK` on :143), rspamd (milter OPTNEG on :11332) and traefik (`/ping`) over the network, 1 s timeout each, cached 15 s; these rows carry `error` when unhealthy and never change `status` (#264). `tls.web` and `tls.mail` describe the certificate each presented at the last hourly look: `status` (`valid`, `expiring`, `temporary`, `expired`), `subject`, `days_left` (#430) | none |
 | GET | /api/v1/version | Vectis version + per-container image tags | none |
 | GET | /api/v1/metrics/prometheus | Prometheus scrape endpoint (collector registered in `internal/metrics`) | super_admin |
 | POST | /api/v1/auth/login | Authenticate admin, return session cookie | none |
@@ -364,7 +364,7 @@ Behaviour at the gate:
 |--------|----------|---------|------|
 | POST | /api/v1/orchestrator/plan | Generate update plan (read-only) | super |
 | POST | /api/v1/orchestrator/apply | Execute the stored plan | super |
-| POST | /api/v1/orchestrator/rollback | Roll back last update | super |
+| POST | /api/v1/orchestrator/rollback | Start rolling back the last update; the status endpoint shows the result. 409 `DATABASE_RESTORE` if the update changed the structure of the database, so that the database has to go back too: the message says to when and what gets lost, and `{"restore_database": true}` agrees to it. 409 `ROLLBACK_NOT_POSSIBLE` if there is no update to roll back, or while another operation runs | super |
 | GET | /api/v1/orchestrator/status | Current orchestrator state machine state | super |
 | GET | /api/v1/orchestrator/history | Past Apply / Rollback operations | super |
 
@@ -418,7 +418,7 @@ State transitions are documented in [Spec D — Orchestrator State Machine](D_Or
 | POST | /api/v1/backup/incremental | Trigger incremental backup | super |
 | GET | /api/v1/backup/status/{jobId} | Check backup-job progress | super |
 | GET | /api/v1/backup/list | List available backups | super |
-| POST | /api/v1/backup/restore/{id} | Trigger restore (`X-Confirm-Restore: true`) | super |
+| POST | /api/v1/backup/restore/{id} | None. Answers 410 `RESTORE_ON_SERVER`: a restore stops the API itself, so it runs on the server with `vectis backup restore` (Spec E) | super |
 
 ### Backup as async job
 

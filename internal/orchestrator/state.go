@@ -254,11 +254,51 @@ func (sm *StateMachine) LastOperation(ctx context.Context) (*OperationRecord, er
 	return sm.lastOperationWhere(ctx, "")
 }
 
-// LastVersionOperation returns the most recent entry that isn't a config-apply
-// recreate (#262), so rollback finds the last update's snapshot exactly as it
-// did before recreates were recorded.
-func (sm *StateMachine) LastVersionOperation(ctx context.Context) (*OperationRecord, error) {
-	return sm.lastOperationWhere(ctx, "WHERE action <> 'recreate'")
+// LastUpdate returns the most recent update that got as far as changing something,
+// which is the one a rollback undoes. From then on an update has a snapshot. Plans,
+// config-apply recreates (#262), interrupted rollbacks and updates that stopped
+// before that may come after it. The error wraps pgx.ErrNoRows if there is none.
+func (sm *StateMachine) LastUpdate(ctx context.Context) (*OperationRecord, error) {
+	return sm.lastOperationWhere(ctx, "WHERE action = 'apply' AND COALESCE(snapshot_path, '') <> ''")
+}
+
+// rolledBack reports whether this update has been rolled back, by itself or by hand.
+func (sm *StateMachine) rolledBack(ctx context.Context, update *OperationRecord) (bool, error) {
+	var byHand bool
+	err := sm.db.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM orchestrator_history WHERE action = 'rollback' AND status = 'rolled_back' AND started_at > $1)`,
+		update.StartedAt).Scan(&byHand)
+	if err != nil {
+		return false, fmt.Errorf("read orchestrator_history: %w", err)
+	}
+	return byHand || update.Status == "rolled_back", nil
+}
+
+// operationsSince returns the history from the update with this snapshot on, for
+// putOperations.
+func (sm *StateMachine) operationsSince(ctx context.Context, snapshotPath string) ([]byte, error) {
+	var rows []byte
+	err := sm.db.QueryRow(ctx,
+		`SELECT COALESCE(jsonb_agg(h), '[]') FROM orchestrator_history h
+		 WHERE started_at >= (SELECT min(started_at) FROM orchestrator_history WHERE action = 'apply' AND snapshot_path = $1)`,
+		snapshotPath).Scan(&rows)
+	if err != nil {
+		return nil, fmt.Errorf("read orchestrator_history: %w", err)
+	}
+	return rows, nil
+}
+
+// putOperations writes these rows into a history that lacks them, or has them as
+// they were at an earlier time.
+func (sm *StateMachine) putOperations(ctx context.Context, rows []byte) error {
+	_, err := sm.db.Exec(ctx,
+		`INSERT INTO orchestrator_history SELECT * FROM jsonb_populate_recordset(NULL::orchestrator_history, $1)
+		 ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, snapshot_path = EXCLUDED.snapshot_path,
+		     error_message = EXCLUDED.error_message, completed_at = EXCLUDED.completed_at`, rows)
+	if err != nil {
+		return fmt.Errorf("write orchestrator_history: %w", err)
+	}
+	return nil
 }
 
 func (sm *StateMachine) lastOperationWhere(ctx context.Context, where string) (*OperationRecord, error) {

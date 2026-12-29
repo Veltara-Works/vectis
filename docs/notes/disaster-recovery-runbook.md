@@ -54,7 +54,7 @@
 ### NOT included in backups (manual recovery required)
 - **`/etc/vectis/secrets.yaml`** — contains DB passwords, API secret, orchestrator token, backup encryption key. Must be backed up separately via secure out-of-band mechanism (e.g., encrypted vault, password manager).
 - **Docker images** — pulled from GHCR on install; not backed up.
-- **TLS certificates** — re-provisioned automatically by Traefik (ACME) on startup; the `cert-extractor` sidecar then splits Traefik's `acme.json` into mail-stack PEM files and HUPs Postfix/Dovecot on rotation. No backup of cert material is needed; both certificate chains rebuild from a clean ACME challenge.
+- **TLS certificates** — re-provisioned automatically by Traefik (ACME) on startup; the `cert-extractor` sidecar then splits Traefik's `acme.json` into mail-stack PEM files and HUPs Postfix/Dovecot on rotation. No backup of cert material is needed; both certificate chains rebuild from a clean ACME challenge. With your own certificate (`tls.provider: custom`) keep a copy of its files (`tls.cert_path`, `tls.key_path`): `vectis install` stops without them, so you need them before you can restore. Backups contain them only if they are in `/etc/vectis`. A restore then brings back the files from the day of the backup: put newer ones in their place again.
 - **Fail2ban state** — jail state is ephemeral; rebuilds on restart.
 
 ---
@@ -163,6 +163,14 @@ vectis backup restore "$LATEST" --confirm  # On a TEST server only!
 
 ## 4. Disaster Recovery Procedures
 
+**If a restore fails halfway,** it starts the services again and says what is restored
+already. Run the same command again to finish the job. Ctrl-C stops a restore only as
+long as nothing has changed; after that it finishes. After a power cut, run it again too.
+Until then the services may be down, and folders named `.vectis-restore-stage-*` may be
+left in `/etc/vectis`, next to the DKIM keys and in the mail volume. The next restore
+removes them. They can hold mail, DKIM keys and a copy of `secrets.yaml`, so delete them
+if you don't restore again.
+
 ### Scenario A: Database corruption (services running, data corrupted)
 
 **Symptoms:** API errors, missing data, constraint violations in logs.
@@ -180,9 +188,9 @@ vectis backup restore "$LATEST" --confirm  # On a TEST server only!
    docker compose stop
    ```
 
-3. **Restore from latest backup:**
+3. **Restore from latest backup.** The mail isn't affected, so leave it as it is:
    ```bash
-   vectis backup restore /var/vectis/backups/vectis-YYYYMMDD-HHMMSS.tar.gz --confirm
+   vectis backup restore /var/vectis/backups/vectis-YYYYMMDD-HHMMSS.tar.gz --confirm --skip-mail
    ```
 
 4. **Verify recovery:**
@@ -252,20 +260,23 @@ vectis backup restore "$LATEST" --confirm  # On a TEST server only!
    ```bash
    vectis backup restore /var/vectis/backups/vectis-YYYYMMDD-HHMMSS.tar.gz --confirm
    ```
-   > ⚠️ **KNOWN GAP (2026-05-30 Scenario-B drill, Finding B — fixed in code on
-   > branch `dr-scenario-b-2026-05-30`; lands in the next release, not yet deployed
-   > to prod).** Until that release is on the server, this
-   > command does **not** work as written: run on the host it fails at the
-   > DB ping (`lookup postgres ... server misbehaving`) because the DB hostname
-   > `postgres` only resolves inside the Docker network; it also stops Postgres
-   > before restoring into it, assumes host `pg_dump`/`psql`, and connects as the
-   > app user (`vectis_api`), which can't restore the `pgcrypto` extension
-   > (`must be owner of extension`). **Working manual fallback until fixed:**
-   > decrypt the archive, then load `database.sql` as the **superuser** with
-   > Postgres **up**:
-   > `docker exec -i vectis-postgres psql -U postgres -d vectis --single-transaction < database.sql`,
-   > and extract `mail-data.tar` / `dkim.tar` into `/var/vectis`. See
-   > [dr-drill-scenario-b-2026-05-30.md](dr-drill-scenario-b-2026-05-30.md).
+   This replaces the database, the configuration and the DKIM keys, and adds the
+   mail to the mail on the server. Erasures (GDPR) made after the backup are
+   unknown on a new server: repeat them.
+
+   The server then runs the release the backup is from. To get the current one,
+   run `vectis update plan` and `vectis update apply`.
+
+   With a command older than v0.1.72 two things are left to do by hand:
+   - The mail is still in `/var/vectis/mail` on the server itself, not in the
+     Docker volume the mail services use:
+     ```bash
+     docker compose -f /etc/vectis/docker-compose.yml stop postfix dovecot
+     cp -an /var/vectis/mail/. "$(docker volume inspect -f '{{.Mountpoint}}' vectis_mail-data)/"
+     docker compose -f /etc/vectis/docker-compose.yml start dovecot postfix
+     ```
+   - `vectis config apply`: until then, mail from the restored domains may go out
+     without a DKIM signature.
 
 8. **Update DNS records to point to new server IP:**
    - A/AAAA records for mail hostname
@@ -290,9 +301,9 @@ vectis backup restore "$LATEST" --confirm  # On a TEST server only!
 
 **Procedure:**
 
-1. **Check orchestrator status:**
+1. **Check what the orchestrator did:** see the Updates page of the admin UI, or
    ```bash
-   vectis update status
+   docker logs vectis-orchestrator
    ```
    If the orchestrator detected the failure, it may have already auto-rolled back.
 
@@ -300,12 +311,42 @@ vectis backup restore "$LATEST" --confirm  # On a TEST server only!
    ```bash
    vectis update rollback
    ```
-   This restores the pre-update database snapshot and reverts container versions.
+   This reverts the containers and their configuration to the previous version. The
+   database stays as it is, unless the update changed its structure. Then the command
+   stops and says to which time the database would go back: accounts, passwords and
+   settings that were changed since then are lost, the mail stays. To go ahead, add
+   `--restore-database`.
 
-3. **Verify:**
+3. **If the rollback fails,** the output of the command, the Updates page and
+   `docker logs vectis-orchestrator` say why. Remove the cause (disk space, network,
+   registry) and roll back again. That can be repeated: the database either goes back
+   as a whole or stays as it was.
+
+4. **Without the orchestrator,** if it doesn't start or the rollback keeps failing, do
+   the same by hand. The newest `pre-update-*` files belong to the last update:
+   ```bash
+   S=$(docker volume inspect -f '{{.Mountpoint}}' vectis_snapshots); ls -t $S
+   N=$S/pre-update-YYYYMMDD-HHMMSS
+   cd /etc/vectis && docker compose stop
+
+   # Only if the update changed the structure of the database (vectis health shows the
+   # api restarting with "no migration found for version ..."):
+   docker compose up -d --wait postgres
+   grep -q 'PostgreSQL database dump complete' $N.sql &&   # otherwise the file is incomplete
+   { echo 'BEGIN; SET client_min_messages = warning; DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION pg_database_owner; GRANT USAGE ON SCHEMA public TO PUBLIC;' &&
+     cat $N.sql && echo 'COMMIT;'; } |
+     docker exec -i vectis-postgres psql -U postgres -d vectis -q -v ON_ERROR_STOP=1 && echo "database restored"
+
+   cp $N-compose.yml docker-compose.yml
+   [ ! -d $N-configs ] || cp -r $N-configs/. /var/vectis/generated/
+   docker compose up -d
+   ```
+   Restoring the database by hand also undoes erasures (GDPR) that were made since the
+   update. Repeat those.
+
+5. **Verify:**
    ```bash
    vectis health
-   vectis update status  # should show "idle"
    ```
 
 **Expected duration:** 5-10 minutes.
@@ -340,7 +381,7 @@ vectis backup restore "$LATEST" --confirm  # On a TEST server only!
    rm -rf /tmp/vectis-restore
    ```
 
-**Note:** This is a manual process. Full restore is simpler but overwrites all data.
+**Note:** This is a manual process. A full restore is simpler and also brings lost mail back, but it replaces the whole database and configuration.
 
 ---
 

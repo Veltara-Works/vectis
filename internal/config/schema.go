@@ -35,7 +35,7 @@ type VectisConfig struct {
 
 // TLSConfig controls certificate provisioning.
 // Provider is "letsencrypt" or "custom".  When "custom", CertPath and KeyPath
-// must point to PEM files on disk.
+// must point to PEM files on disk; the cert-extractor hands them to the services.
 type TLSConfig struct {
 	Provider string `yaml:"provider"`            // "letsencrypt" | "custom"
 	Email    string `yaml:"email"`               // ACME account email (letsencrypt)

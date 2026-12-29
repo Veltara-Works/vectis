@@ -3,9 +3,13 @@ package engine
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
+	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/Veltara-Works/vectis/internal/config"
 )
 
 // ComposeServiceChanges compares two docker-compose files service by service
@@ -41,6 +45,21 @@ func ComposeServiceChanges(oldCompose, newCompose []byte) (changed, added, remov
 	sort.Strings(added)
 	sort.Strings(removed)
 	return changed, added, removed, nil
+}
+
+// ComposeUsesCert reports whether a compose file already makes the cert-extractor
+// take the certificate of tls.provider custom from the files in t.
+func ComposeUsesCert(compose []byte, t config.TLSConfig) bool {
+	services, err := composeServiceMap(compose)
+	if err != nil || t.Provider != "custom" || t.CertPath == "" || t.KeyPath == "" {
+		return false
+	}
+	extractor, _ := services["cert-extractor"].(map[string]any)
+	command, _ := extractor["command"].([]any)
+	has := func(path string) bool { // compose files double each $
+		return slices.Contains(command, any(strings.ReplaceAll(t.InExtractor(path), "$", "$$")))
+	}
+	return has(t.CertPath) && has(t.KeyPath)
 }
 
 func composeServiceMap(compose []byte) (map[string]any, error) {

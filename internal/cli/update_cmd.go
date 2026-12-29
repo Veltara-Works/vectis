@@ -46,8 +46,16 @@ var updateApplyCmd = &cobra.Command{
 var updateRollbackCmd = &cobra.Command{
 	Use:   "rollback",
 	Short: "Roll back the last update",
-	Long:  "Roll back to the state before the last successful update. Restores the database snapshot and reverts container images.",
-	RunE:  runUpdateRollback,
+	Long: `Roll back the last update and wait for the result. The server runs the
+previous version again.
+
+The database stays as it is, unless the update changed its structure. Then the
+previous version needs the database from just before the update, and accounts,
+passwords and settings that were changed since then are lost. The command stops
+and says so; it goes ahead with --restore-database.
+
+The mail stays in any case.`,
+	RunE: runUpdateRollback,
 }
 
 var updateSelfCmd = &cobra.Command{
@@ -190,7 +198,9 @@ func runUpdateApply(cmd *cobra.Command, args []string) error {
 		os.Exit(1)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	// Long enough for the update (10 minutes), its rollback (5) and, if that fails,
+	// the start of the services (5).
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
 	defer cancel()
 
 	// If --force, we plan+apply in one step.
@@ -356,6 +366,7 @@ func pollApplyStatus(ctx context.Context, client *orchestrator.Client, cmd *cobr
 
 func runUpdateRollback(cmd *cobra.Command, args []string) error {
 	jsonOutput, _ := cmd.Flags().GetBool("json")
+	restoreDB, _ := cmd.Flags().GetBool("restore-database")
 
 	client, err := newOrchestratorClient(cmd)
 	if err != nil {
@@ -363,14 +374,21 @@ func runUpdateRollback(cmd *cobra.Command, args []string) error {
 		os.Exit(1)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 
-	if !jsonOutput {
-		fmt.Fprintln(cmd.OutOrStdout(), "Rolling back to last snapshot...")
+	result, err := client.Rollback(ctx, restoreDB)
+	var refused *orchestrator.APIError
+	if errors.As(err, &refused) && refused.Code == orchestrator.CodeDatabaseRestore {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Not rolled back: %s.\nTo go ahead: sudo vectis update rollback --restore-database\n", refused.Message)
+		os.Exit(1)
 	}
-
-	result, err := client.Rollback(ctx)
+	if err == nil {
+		if !jsonOutput {
+			fmt.Fprintln(cmd.OutOrStdout(), "Rolling back the last update. This takes a minute or two...")
+		}
+		result, err = waitForRollback(ctx, client.Status, result.JobID, time.Second, rollbackStartTime)
+	}
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
 		os.Exit(1)
@@ -398,6 +416,37 @@ func runUpdateRollback(cmd *cobra.Command, args []string) error {
 	}
 
 	return nil
+}
+
+// rollbackStartTime is for an orchestrator before v0.1.72, which answers before it
+// knows whether the rollback can start.
+const rollbackStartTime = 15 * time.Second
+
+// waitForRollback returns how the rollback with this job ID went. A call that
+// fails is repeated: the other services restart during a rollback.
+func waitForRollback(ctx context.Context, status func(context.Context) (*orchestrator.StatusResult, error), jobID string, every, startWithin time.Duration) (*orchestrator.RollbackResult, error) {
+	asked, started := time.Now(), false
+	for {
+		st, err := status(ctx)
+		switch {
+		case err != nil:
+		case st.JobID == jobID && st.EndedAt != nil && st.Error == "":
+			return &orchestrator.RollbackResult{Status: "success", JobID: jobID}, nil
+		case st.JobID == jobID && st.EndedAt != nil:
+			return &orchestrator.RollbackResult{Status: "failed", JobID: jobID, Error: st.Error}, nil
+		case st.JobID == jobID:
+			started = true
+		case started:
+			return nil, errors.New("the rollback was interrupted, see: sudo docker logs vectis-orchestrator")
+		case time.Since(asked) > startWithin:
+			return nil, errors.New("the rollback did not start, see: sudo docker logs vectis-orchestrator")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errors.New("no result yet. The rollback may still be running, see: sudo docker logs vectis-orchestrator")
+		case <-time.After(every):
+		}
+	}
 }
 
 // --- vectis update self ---
@@ -945,6 +994,7 @@ func init() {
 
 	updateCmd.AddCommand(updatePlanCmd)
 	updateCmd.AddCommand(updateApplyCmd)
+	updateRollbackCmd.Flags().Bool("restore-database", false, "go ahead even if the database has to go back to its state before the update")
 	updateCmd.AddCommand(updateRollbackCmd)
 	updateCmd.AddCommand(updateSelfCmd)
 	RootCmd.AddCommand(updateCmd)

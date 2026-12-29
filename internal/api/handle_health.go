@@ -2,10 +2,9 @@ package api
 
 import (
 	"net/http"
-	"path/filepath"
 	"time"
 
-	vectistls "github.com/Veltara-Works/vectis/internal/tls"
+	"github.com/Veltara-Works/vectis/internal/monitor"
 	"github.com/Veltara-Works/vectis/internal/version"
 )
 
@@ -22,12 +21,14 @@ type serviceHealth struct {
 	Error      string `json:"error,omitempty"` // why a probed service is unhealthy
 }
 
+// tlsHealth describes the certificates that web and mail present.
 type tlsHealth struct {
+	Web  *certHealth `json:"web,omitempty"`
 	Mail *certHealth `json:"mail,omitempty"`
 }
 
 type certHealth struct {
-	Status   string `json:"status"`
+	Status   string `json:"status"` // valid, expiring, temporary or expired
 	Subject  string `json:"subject,omitempty"`
 	DaysLeft int    `json:"days_left,omitempty"`
 }
@@ -57,6 +58,37 @@ func (s *Server) dependencyHealth(r *http.Request) map[string]serviceHealth {
 	return services
 }
 
+// tlsHealthFrom sums up what the TLS ports presented: web on its own, and the
+// worse of SMTP and IMAP as mail. A port that didn't answer is left out.
+func tlsHealthFrom(results []monitor.CertResult, now time.Time) *tlsHealth {
+	rank := map[string]int{"valid": 0, "expiring": 1, "temporary": 2, "expired": 3}
+	var h tlsHealth
+	for _, r := range results {
+		if r.Cert == nil {
+			continue
+		}
+		c := &certHealth{Status: "valid", Subject: r.Cert.Subject, DaysLeft: int(r.Cert.NotAfter.Sub(now).Hours() / 24)}
+		switch {
+		case r.Cert.Temporary:
+			c.Status = "temporary"
+		case !now.Before(r.Cert.NotAfter):
+			c.Status = "expired"
+		case r.Cert.ExpiresSoon(now, monitor.DefaultConfig().CertWarnDays):
+			c.Status = "expiring"
+		}
+		if r.Listener.Name == "web" {
+			h.Web = c
+		} else if h.Mail == nil || rank[c.Status] > rank[h.Mail.Status] ||
+			(c.Status == h.Mail.Status && c.DaysLeft < h.Mail.DaysLeft) {
+			h.Mail = c
+		}
+	}
+	if h.Web == nil && h.Mail == nil {
+		return nil
+	}
+	return &h
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	// Copy into a map this request owns: probe rows are added below, and the
 	// dependency map may be shared (a test fixture, or a future cache).
@@ -81,22 +113,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Check mail TLS cert.
+	// The certificates as the monitor saw them last (hourly): this endpoint is
+	// called every few seconds and opens no connections for them.
 	var tlsInfo *tlsHealth
-	if s.dkimBasePath != "" {
-		certDir := filepath.Join(filepath.Dir(s.dkimBasePath), "certs")
-		info, err := vectistls.ReadCertInfo(filepath.Join(certDir, "fullchain.pem"))
-		if err == nil {
-			ch := &certHealth{Subject: info.Subject, DaysLeft: info.DaysLeft}
-			if info.IsExpired {
-				ch.Status = "expired"
-			} else if info.DaysLeft < 14 {
-				ch.Status = "expiring"
-			} else {
-				ch.Status = "valid"
-			}
-			tlsInfo = &tlsHealth{Mail: ch}
-		}
+	if s.monitor != nil {
+		tlsInfo = tlsHealthFrom(s.monitor.Certs(), time.Now())
 	}
 
 	status := http.StatusOK

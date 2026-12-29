@@ -9,7 +9,10 @@ hostname: mail.example.com
 tls:
   provider: letsencrypt    # letsencrypt or custom
   email: admin@example.com # Required for Let's Encrypt ACME account
-  # Uncomment for provider: custom (bring your own certificate)
+  # Uncomment for provider: custom (bring your own certificate). PEM files: your
+  # certificate followed by the intermediate ones, and the key without a passphrase.
+  # When you replace the files (not the whole folder), web and mail load the new
+  # ones within a minute.
   # cert_path: /etc/vectis/tls/fullchain.pem
   # key_path:  /etc/vectis/tls/privkey.pem
 

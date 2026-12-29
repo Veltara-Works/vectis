@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -31,6 +32,15 @@ type Domain struct {
 	VerificationToken      *string   `json:"verification_token,omitempty"`
 	CreatedAt              time.Time `json:"created_at"`
 	UpdatedAt              time.Time `json:"updated_at"`
+}
+
+// The top-level domain is letters, or an internationalised one (xn--p1ai).
+var domainNameRe = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9\-]*[a-zA-Z0-9])?\.)+([a-zA-Z]{2,}|[xX][nN]--[a-zA-Z0-9\-]*[a-zA-Z0-9])$`)
+
+// ValidDomainName reports whether name is a complete domain name. Names end up in
+// generated config files, so a new domain has to pass this.
+func ValidDomainName(name string) bool {
+	return domainNameRe.MatchString(name)
 }
 
 // DomainCreate holds fields for creating a domain.

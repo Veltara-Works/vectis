@@ -16,17 +16,26 @@ package backup
 //   go test -tags integration ./internal/backup/ -run TestBackupRestore -v
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
-	"github.com/Veltara-Works/vectis/internal/database"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Veltara-Works/vectis/internal/database"
 )
 
 func TestBackupRestoreRoundTrip(t *testing.T) {
@@ -104,6 +113,8 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 	// (connected as the superuser via cfg.DBUser) and skip the DB bounce.
 	mgr.restoreDBFn = mgr.restoreDatabase
 	mgr.ensureDBUpFn = func(context.Context) error { return nil }
+	mgr.mailDirFn = func(context.Context) (string, error) { return cfg.MailDataDir, nil }
+	mgr.writeConfigFn = func(context.Context) error { return nil }
 
 	// --- Back up ---
 	archivePath, size, err := mgr.Create(ctx, nil)
@@ -128,8 +139,13 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 		}
 	}
 
+	// The new server has an empty mail folder: Docker makes the volume.
+	if err := os.Mkdir(cfg.MailDataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
 	// --- Restore ---
-	if err := mgr.Restore(ctx, archivePath, nil); err != nil {
+	if _, err := mgr.Restore(ctx, archivePath, nil); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
 
@@ -151,6 +167,123 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 	if _, err := os.Stat(secretsFile); !os.IsNotExist(err) {
 		t.Fatalf("secrets.yaml must be absent after restore (excluded from backups); stat err = %v", err)
 	}
+}
+
+// A dump that is loaded replaces the whole database, except that no erasure is
+// forgotten. If that fails or is interrupted, the database stays as it is.
+func TestBackupRestoreRoundTripDatabase(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+	defer cancel()
+	dbCfg := database.Config{
+		Host:     envOr("VECTIS_TEST_PG_HOST", "127.0.0.1"),
+		Port:     envOrInt("VECTIS_TEST_PG_PORT", 5432),
+		Name:     envOr("VECTIS_TEST_PG_DB", "vectis"),
+		User:     envOr("VECTIS_TEST_PG_USER", "postgres"),
+		Password: envOr("VECTIS_TEST_PG_PASSWORD", "vectis_dev_super"),
+	}
+	if err := database.RunMigrations(dbCfg.DSN(), quietLogger()); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := database.NewPool(ctx, dbCfg, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	cfg := DefaultConfig()
+	cfg.DBHost, cfg.DBPort = dbCfg.Host, dbCfg.Port
+	cfg.DBName, cfg.DBUser, cfg.DBPassword = dbCfg.Name, dbCfg.User, dbCfg.Password
+	mgr := NewManager(pool, quietLogger(), cfg)
+
+	// The parts of a dump that depend on who loads it: an owner and rights.
+	mustExec(ctx, t, pool, `DO $$ BEGIN CREATE ROLE dump_test NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$`)
+	mustExec(ctx, t, pool, `GRANT USAGE, CREATE ON SCHEMA public TO dump_test`)
+	mustExec(ctx, t, pool, `CREATE TABLE dump_test (id int PRIMARY KEY)`)
+	mustExec(ctx, t, pool, `ALTER TABLE dump_test OWNER TO dump_test`)
+	mustExec(ctx, t, pool, `GRANT SELECT ON domains TO dump_test`)
+	mustExec(ctx, t, pool, `DELETE FROM erasure_tombstones`)
+	erase := func(id, email string) {
+		t.Helper()
+		mustExec(ctx, t, pool, `INSERT INTO erasure_tombstones (id, subject_email, domain, local_part, erased_at) VALUES ($1, $2, 'example.com', split_part($2, '@', 1), now())`, id, email)
+	}
+	t.Cleanup(func() {
+		for _, q := range []string{`DROP TABLE IF EXISTS dump_test, later_release`, `DROP OWNED BY dump_test`, `DROP ROLE dump_test`, `DELETE FROM erasure_tombstones`} {
+			if _, err := pool.Exec(context.Background(), q); err != nil {
+				t.Errorf("%s: %v", q, err)
+			}
+		}
+	})
+	dir := t.TempDir()
+	dump := func(name string) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := mgr.dumpDatabase(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// \\restrict has a random key in every dump.
+		return regexp.MustCompile(`(?m)^\\(un)?restrict .*$`).ReplaceAllString(string(b), "")
+	}
+
+	erase("00000000-0000-7000-8000-000000000001", "before@example.com")
+	atBackup := dump("backup.sql")
+
+	// After the backup: an update to a later release, and another erasure.
+	mustExec(ctx, t, pool, `CREATE TABLE later_release (id int PRIMARY KEY REFERENCES dump_test)`)
+	mustExec(ctx, t, pool, `UPDATE schema_migrations SET version = version + 1`)
+	erase("00000000-0000-7000-8000-000000000002", "after@example.com")
+	later := dump("later.sql")
+
+	content, err := os.ReadFile(filepath.Join(dir, "backup.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	psql := func() *exec.Cmd {
+		cmd := exec.CommandContext(ctx, "psql", "--host", cfg.DBHost, "--port", strconv.Itoa(cfg.DBPort), "--username", cfg.DBUser, "--dbname", cfg.DBName)
+		cmd.Env = append(os.Environ(), "PGPASSWORD="+cfg.DBPassword)
+		return cmd
+	}
+	for name, broken := range map[string]io.Reader{
+		"cut off halfway":      bytes.NewReader(content[:len(content)/2]),
+		"cut off near the end": bytes.NewReader(content[:bytes.LastIndex(content, []byte("-- PostgreSQL database dump complete"))]),
+		"an error at the end":  io.MultiReader(bytes.NewReader(content), strings.NewReader("SELECT 1/0;\n")),
+		"interrupted halfway":  io.MultiReader(bytes.NewReader(content[:len(content)/2]), iotest.ErrReader(errors.New("cut off"))),
+		"interrupted near end": io.MultiReader(bytes.NewReader(content), iotest.ErrReader(errors.New("cut off"))),
+	} {
+		if err := database.LoadDump(psql(), broken); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+		if got := dump("broken.sql"); got != later {
+			t.Errorf("%s: the database has changed", name)
+		}
+	}
+
+	if err := mgr.restoreDatabase(ctx, filepath.Join(dir, "backup.sql")); err != nil {
+		t.Fatal(err)
+	}
+	var erased []string
+	if err := pool.QueryRow(ctx, `SELECT array_agg(subject_email ORDER BY id) FROM erasure_tombstones`).Scan(&erased); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"before@example.com", "after@example.com"}; !slices.Equal(erased, want) {
+		t.Errorf("erasures %v, want %v", erased, want)
+	}
+	mustExec(ctx, t, pool, `DELETE FROM erasure_tombstones WHERE subject_email = 'after@example.com'`)
+	if got := dump("restored.sql"); got != atBackup {
+		t.Errorf("the restored database is another one:\n%s", firstDifference(atBackup, got))
+	}
+}
+
+func firstDifference(a, b string) string {
+	x, y := strings.Split(a, "\n"), strings.Split(b, "\n")
+	for i := range min(len(x), len(y)) {
+		if x[i] != y[i] {
+			return fmt.Sprintf("line %d\n- %s\n+ %s", i+1, x[i], y[i])
+		}
+	}
+	return fmt.Sprintf("%d lines, then %d", len(x), len(y))
 }
 
 // TestDRDrillRealArchive restores a REAL backup archive into an isolated,
@@ -225,9 +358,14 @@ func TestDRDrillRealArchive(t *testing.T) {
 	// (connected as the superuser via cfg.DBUser) and skip the DB bounce.
 	mgr.restoreDBFn = mgr.restoreDatabase
 	mgr.ensureDBUpFn = func(context.Context) error { return nil }
+	mgr.mailDirFn = func(context.Context) (string, error) { return cfg.MailDataDir, nil }
+	mgr.writeConfigFn = func(context.Context) error { return nil }
+	if err := os.Mkdir(cfg.MailDataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	t.Logf("DRILL: restoring %s into throwaway %s@%s:%d", archive, dbCfg.Name, dbCfg.Host, dbCfg.Port)
-	if err := mgr.Restore(ctx, archive, nil); err != nil {
+	if _, err := mgr.Restore(ctx, archive, nil); err != nil {
 		t.Fatalf("DRILL FAILED: restore: %v", err)
 	}
 

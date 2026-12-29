@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -100,6 +101,10 @@ type StatusResult struct {
 	Steps       []ApplyStep `json:"steps,omitempty"`
 	Error       string      `json:"error,omitempty"`
 	LastApply   *time.Time  `json:"last_apply,omitempty"`
+	// JobID and EndedAt are those of the last operation, like CurrentStep and
+	// Error. EndedAt is nil while it runs.
+	JobID   string     `json:"job_id,omitempty"`
+	EndedAt *time.Time `json:"ended_at,omitempty"`
 	// SelfUpgradeUntil is set during the rc36+ orchestrator self-replace
 	// window (the ~30s between Apply recording "completed" and the helper
 	// container actually firing `docker compose up -d orchestrator`). The UI
@@ -176,11 +181,18 @@ func (c *Client) Apply(ctx context.Context, force bool) (*ApplyResult, error) {
 	return &ApplyResult{Status: "running", JobID: env.Data.JobID}, nil
 }
 
-// Rollback requests the orchestrator to roll back to the last snapshot.
-// Rollback is asynchronous; the returned RollbackResult carries the job_id.
-func (c *Client) Rollback(ctx context.Context) (*RollbackResult, error) {
+// Rollback requests the orchestrator to roll back the last update. The rollback
+// goes on after the answer; Status shows how the job with this ID went. If it can't
+// start, the error is an APIError with status 409: there is nothing to roll back,
+// or it would also put the database back (CodeDatabaseRestore) and restoreDB isn't
+// set.
+func (c *Client) Rollback(ctx context.Context, restoreDB bool) (*RollbackResult, error) {
+	body, err := json.Marshal(rollbackRequest{RestoreDatabase: restoreDB})
+	if err != nil {
+		return nil, fmt.Errorf("rollback: marshal: %w", err)
+	}
 	var env jobEnvelope
-	if err := c.doJSON(ctx, http.MethodPost, "/internal/rollback", &env); err != nil {
+	if err := c.doJSONWithBody(ctx, http.MethodPost, "/internal/rollback", bytes.NewReader(body), &env); err != nil {
 		return nil, fmt.Errorf("rollback: %w", err)
 	}
 	return &RollbackResult{Status: "running", JobID: env.Data.JobID}, nil
@@ -234,6 +246,8 @@ func (c *Client) Status(ctx context.Context) (*StatusResult, error) {
 	if env.Data.LastOperation != nil {
 		result.CurrentStep = env.Data.LastOperation.Type
 		result.Error = env.Data.LastOperation.Error
+		result.JobID = env.Data.LastOperation.JobID
+		result.EndedAt = env.Data.LastOperation.EndedAt
 	}
 	return &result, nil
 }
@@ -261,32 +275,40 @@ func (c *Client) Health(ctx context.Context) error {
 
 // --- Internal helpers ---
 
-// orchestratorErrorMessage extracts the human-readable message from an
-// orchestrator error body. The server writes {"error":{"code","message"}}
-// (respondError); older handlers wrote {"error":"…"}. Returns "" for anything
-// else, and the caller then shows the raw body.
-func orchestratorErrorMessage(body []byte) string {
+// orchestratorError reads the code and the message of an error answer.
+func orchestratorError(body []byte) (code, message string) {
 	var env struct {
 		Error json.RawMessage `json:"error"`
 	}
 	if json.Unmarshal(body, &env) != nil || len(env.Error) == 0 {
-		return ""
+		return "", ""
 	}
 	var s string
 	if json.Unmarshal(env.Error, &s) == nil {
-		return s
+		return "", s
 	}
 	var obj struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	}
-	if json.Unmarshal(env.Error, &obj) == nil {
-		if obj.Message != "" {
-			return obj.Message
-		}
-		return obj.Code
+	if json.Unmarshal(env.Error, &obj) != nil {
+		return "", ""
 	}
-	return ""
+	if obj.Message == "" {
+		return obj.Code, obj.Code
+	}
+	return obj.Code, obj.Message
+}
+
+// APIError is an error answer of the orchestrator.
+type APIError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("orchestrator error (%d): %s", e.Status, e.Message)
 }
 
 // setAuth applies the appropriate authentication to the request.
@@ -328,10 +350,8 @@ func (c *Client) doJSONWithBody(ctx context.Context, method, path string, reqBod
 	}
 
 	if resp.StatusCode >= 400 {
-		if msg := orchestratorErrorMessage(body); msg != "" {
-			return fmt.Errorf("orchestrator error (%d): %s", resp.StatusCode, msg)
-		}
-		return fmt.Errorf("orchestrator error (%d): %s", resp.StatusCode, string(body))
+		code, msg := orchestratorError(body)
+		return &APIError{Status: resp.StatusCode, Code: code, Message: cmp.Or(msg, string(body), http.StatusText(resp.StatusCode))}
 	}
 
 	if dest != nil && len(body) > 0 {

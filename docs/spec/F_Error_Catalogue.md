@@ -47,9 +47,10 @@ This is not exhaustive — it covers the critical-path failures that must be han
 |---------|-----------|----------|-------------------|-----------------|
 | Image pull network failure | Docker pull error (timeout, DNS, auth) | ERROR | Abort plan; no state changed | Fix network, check registry auth, re-run `vectis update plan` |
 | Registry authentication failure | HTTP 401/403 from registry | ERROR | Abort; no state changed | Verify license key (Pro images), check GHCR access |
-| DB migration SQL error | Migration runner returns error | ERROR | Restore from pg_dump snapshot; revert containers to previous versions | Manual: `psql -U postgres vectis < /var/vectis/snapshots/<file>` |
-| Health check timeout post-update | Docker health != healthy after per-service timeout | ERROR | Full automatic rollback (DB snapshot restore + container revert) | If auto-rollback succeeds, check logs. If not, `vectis update rollback` |
-| Rollback: DB restore fails | pg_restore / psql returns error | CRITICAL | None — cannot auto-recover | Manual: `psql -U postgres -f /var/vectis/snapshots/<file>`, then `docker compose up -d` with previous image tags. See docs/recovery.md |
+| DB migration SQL error | Migration runner returns error | ERROR | Full automatic rollback: restore the DB snapshot, revert containers to previous versions | If the rollback fails too: disaster recovery runbook, Scenario C |
+| Health check timeout post-update | Docker health != healthy after per-service timeout | ERROR | Full automatic rollback (container revert, and the DB snapshot if the update changed the structure of the database) | If auto-rollback succeeds, check logs. If not, `vectis update rollback` |
+| Rollback would restore the database | `schema_migrations` differs between snapshot and database | WARN | Refuse with 409 `DATABASE_RESTORE`; no state changed | Decide whether the changes since the update may get lost, then `vectis update rollback --restore-database` |
+| Rollback: DB restore fails | psql returns error | CRITICAL | The database is as it was; the stopped services are started again | Fix the cause in the error message, then `vectis update rollback --restore-database`. See the disaster recovery runbook, Scenario C |
 | Rollback: old image unavailable | Docker pull error for previous image tag | CRITICAL | None — cannot auto-recover | Manually locate or rebuild old image; or restore from full backup |
 | Disk full during update | Write error during migration, image pull, or snapshot | ERROR | Abort; attempt partial cleanup of downloaded images | Free disk space; `vectis update rollback` or `vectis backup restore` |
 | Plan staleness detected | Config hash or container versions changed between plan and apply | ERROR | Reject apply; require new plan | Run `vectis update plan` again |
@@ -69,7 +70,8 @@ This is not exhaustive — it covers the critical-path failures that must be han
 | Valkey OOM | Docker HEALTHCHECK (PING fails) | ERROR | Alert; services degrade (no sessions = admins logged out, no queue = background tasks halt) | Flush cache DB: `docker compose exec valkey valkey-cli -n 0 FLUSHDB`; restart Valkey; increase memory limit |
 | Disk full (mail storage) | Dovecot rejects delivery; periodic df check by health monitor | ERROR | Alert immediately with disk usage details | Archive old mail; expand disk; add quota limits; `vectis mailbox update --quota` |
 | Disk full (Postgres) | Postgres stops accepting writes | CRITICAL | Alert immediately | Free disk space; Postgres may need WAL cleanup; restart if needed |
-| TLS certificate renewal failure | Traefik logs show ACME renewal error | WARN | Traefik retries automatically; alert after 3 failures (certificates expire in <7 days) | Check DNS is pointing correctly; check Traefik logs; manual certbot if needed |
+| TLS certificate not renewed, or renewed but not loaded | The API looks once an hour at the certificate that web (443), SMTP (465) and IMAP (993) present (#430) | WARN from 14 days before it expires (or a third of its lifetime, if shorter); CRITICAL once expired | Traefik retries automatically; alert once a day, and a notice on the dashboard | `vectis tls status` shows which service is affected; check that the hostname's DNS and port 80 are right; check Traefik logs |
+| No TLS certificate issued | As above: a temporary certificate for more than 3 hours | WARN | Traefik retries automatically; alert once a day, and a notice on the dashboard | As above |
 | Rspamd high CPU (sustained) | Container CPU usage >90% for >5 minutes | WARN | Alert | Check for misconfigured rules; increase resource limits; consider disabling neural module |
 | Mail queue growing | Postfix queue size exceeds threshold | WARN | Alert | `vectis logs postfix`; check for delivery issues; `docker compose exec postfix postqueue -p` |
 
@@ -143,3 +145,4 @@ alerts:
 - Same alert is not sent more than once per 15 minutes (configurable)
 - Alert cleared when the condition resolves (sends a recovery notification)
 - CRITICAL alerts bypass deduplication — always sent immediately
+- Certificate alerts (`tls`) of either severity repeat once a day. If email alerts are off, they go to the admin's address (`api.admin_email`) anyway, as failed backups do

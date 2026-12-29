@@ -21,7 +21,6 @@ func TestValidateRecreateRequest(t *testing.T) {
 		{Services: []string{"api", "rspamd"}},
 		{Removed: []string{"clamav"}},
 		{Services: []string{"webmail"}, Removed: []string{"loki"}},
-		{Removed: []string{"cert-extractor"}}, // tls.provider switched to custom
 	}
 	for _, r := range ok {
 		if err := validateRecreateRequest(r, defined); err != nil {
@@ -34,6 +33,7 @@ func TestValidateRecreateRequest(t *testing.T) {
 		"orchestrator removed":  {Removed: []string{"orchestrator"}},
 		"not in compose":        {Services: []string{"clamav"}},
 		"core removed":          {Removed: []string{"postgres"}},
+		"certificates removed":  {Removed: []string{"cert-extractor"}}, // runs for every tls.provider
 		"removed still defined": {Removed: []string{"webmail"}},
 		"duplicate":             {Services: []string{"api"}, Removed: []string{"api"}},
 		"bad name":              {Services: []string{"api; rm -rf /"}},

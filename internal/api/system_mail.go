@@ -374,12 +374,19 @@ const (
 )
 
 // systemMailDKIM reports whether notification mail carries an aligned DKIM
-// signature that verifies. Rspamd signs with the key of the hostname's
-// registered domain (use_esld), so a hosted parent such as example.com signs
-// for mail.example.com. For a parent with three or more labels we can't tell a
-// registered domain (example.com.au) from a subdomain (eu.example.com, never
-// used) without a public suffix list, hence dkimMaybe.
+// signature that verifies. Rspamd signs with the key of the closest hosted
+// domain at or above the hostname and with the key of its registered domain
+// (dkim_signing.conf.tmpl), so example.com signs for mail.example.com. For any
+// other hosted parent with three or more labels we can't tell a registered
+// domain (example.com.au) from a subdomain that doesn't sign (eu.example.com)
+// without a public suffix list, hence dkimMaybe.
 func systemMailDKIM(ctx context.Context, dns systemMailDNS, host string, keys []dkimKey, policy dmarcPolicy) dkimResult {
+	closest := ""
+	for _, k := range keys {
+		if d := strings.ToLower(k.domain); isOrUnder(host, d) && len(d) > len(closest) {
+			closest = d
+		}
+	}
 	best := dkimNo
 	for _, k := range keys {
 		d := strings.ToLower(k.domain)
@@ -397,7 +404,7 @@ func systemMailDKIM(ctx context.Context, dns systemMailDNS, host string, keys []
 		if !publishesKey(txts, k.public) {
 			continue // a signature nobody can verify doesn't count
 		}
-		if strings.Count(d, ".") == 1 {
+		if d == closest || strings.Count(d, ".") == 1 {
 			return dkimYes
 		}
 		best = max(best, dkimMaybe)

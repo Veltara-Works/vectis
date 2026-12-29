@@ -52,12 +52,11 @@ var recreateServiceNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,40}$`)
 
 // recreateNotRemovable are services the stack can't run without. The compose
 // template always renders them, so a request to remove one is a bug or a
-// tampered request, never a config change. (cert-extractor is not listed: it is
-// rendered only for tls.provider letsencrypt, so switching to a custom
-// certificate legitimately removes it.)
+// tampered request, never a config change.
 var recreateNotRemovable = map[string]bool{
 	"postgres": true, "valkey": true, "api": true, "orchestrator": true,
 	"postfix": true, "dovecot": true, "rspamd": true, "traefik": true,
+	"cert-extractor": true,
 }
 
 // RecreateMaxDuration bounds one recreate run (the slowest service, ClamAV,

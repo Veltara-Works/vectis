@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,6 +19,7 @@ import (
 	"github.com/Veltara-Works/vectis/internal/config"
 	"github.com/Veltara-Works/vectis/internal/dkim"
 	"github.com/Veltara-Works/vectis/internal/engine"
+	vectistls "github.com/Veltara-Works/vectis/internal/tls"
 	"github.com/spf13/cobra"
 )
 
@@ -73,8 +73,8 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	if cfg.Hostname == "" || strings.HasSuffix(cfg.Hostname, ".example.com") || cfg.Hostname == "example.com" {
 		fail("config.yaml 'hostname' is still the placeholder (%q).\n\n"+
 			"  Edit %s/config.yaml and set 'hostname' to the FQDN that points at this\n"+
-			"  server (e.g. mail.yourdomain.com). Also set 'tls.email' to the address\n"+
-			"  Let's Encrypt should use for renewal reminders. Then re-run `vectis install`.",
+			"  server (e.g. mail.yourdomain.com). Also set 'tls.email' to an address you\n"+
+			"  control, for your Let's Encrypt account. Then re-run `vectis install`.",
 			cfg.Hostname, configDir)
 	}
 
@@ -91,8 +91,8 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	if cfg.TLS.Provider == "letsencrypt" {
 		if cfg.TLS.Email == "" || isPlaceholderEmail(cfg.TLS.Email) {
 			fail("config.yaml 'tls.email' is still the placeholder (%q).\n\n"+
-				"  Edit %s/config.yaml and set 'tls.email' to a real address you control —\n"+
-				"  Let's Encrypt will send cert-renewal reminders there. Then re-run `vectis install`.",
+				"  Edit %s/config.yaml and set 'tls.email' to a real address you control:\n"+
+				"  your Let's Encrypt account is registered with it. Then re-run `vectis install`.",
 				cfg.TLS.Email, configDir)
 		}
 		if isMalformedEmail(cfg.TLS.Email) {
@@ -101,6 +101,16 @@ func runInstall(cmd *cobra.Command, args []string) error {
 				"  domain (e.g. `admin@yourdomain.com`). Edit %s/config.yaml and re-run.",
 				cfg.TLS.Email, configDir)
 		}
+	}
+	certErrs, certWarns := checkOwnCert(cfg, time.Now())
+	for _, w := range certWarns {
+		fmt.Fprintf(cmd.ErrOrStderr(), "\nWarning: config.yaml '%s': %s\n", w.Field, w.Message)
+	}
+	if len(certErrs) > 0 {
+		fail("config.yaml '%s': %s\n\n"+
+			"  Your own certificate (tls.provider: custom) can't be used like this. Fix it\n"+
+			"  and check it with `vectis config validate`, then re-run `vectis install`.",
+			certErrs[0].Field, certErrs[0].Message)
 	}
 	if isPlaceholderEmail(secrets.API.AdminEmail) {
 		fail("secrets.yaml 'api.admin_email' is still the placeholder (%q).\n\n"+
@@ -290,22 +300,35 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	}
 	done()
 
-	// Step 12: Traefik tries to issue its Let's Encrypt cert ~3 seconds
+	// Step 12: the certificate. Your own only has to be copied and loaded.
+	ownCert := cfg.TLS.Provider == "custom"
+	var servedCert *vectistls.ServedCert
+	if ownCert {
+		printStep("Loading your certificate")
+		if servedCert = waitForTrustedCert(cfg.Hostname, 60*time.Second); servedCert != nil {
+			done()
+		} else {
+			fmt.Fprintln(cmd.OutOrStdout(), " not yet")
+		}
+	}
+
+	// With Let's Encrypt, Traefik tries to issue its cert ~3 seconds
 	// into compose-up. If the operator hasn't published their A record
 	// yet — or DNS hasn't propagated — that first ACME attempt fails and
 	// traefik won't retry until the next router request hits, which can
 	// leave the admin URL serving a self-signed cert + tripping HSTS for
 	// hours. Poll DNS for up to 60s; if it's already live, restart
 	// traefik to trigger a fresh cert immediately.
-	printStep("Waiting for DNS to come up so TLS can issue")
-	publicIP := detectPublicIP()
-	dnsLive := waitForHostnameDNS(cfg.Hostname, publicIP, 60*time.Second)
+	dnsLive := false
+	if !ownCert {
+		printStep("Waiting for DNS to come up so TLS can issue")
+		dnsLive = waitForHostnameDNS(cfg.Hostname, detectPublicIP(), 60*time.Second)
+	}
 
-	// leCertOK drives the footer message below. Stays false if DNS wasn't
+	// servedCert drives the footer message below. Stays nil if DNS wasn't
 	// live (we never even try), or if the verification poll times out
 	// without seeing a trusted cert on :443.
-	leCertOK := false
-	var leCertIssuer, leCertError string
+	var leCertError string
 
 	if dnsLive {
 		_ = exec.Command("docker", "restart", "vectis-traefik").Run()
@@ -320,15 +343,14 @@ func runInstall(cmd *cobra.Command, args []string) error {
 		// that times out, scrape traefik's logs for the actual ACME error
 		// so operators see a real reason rather than a generic DNS hint.
 		fmt.Fprint(cmd.OutOrStdout(), "  verifying Let's Encrypt issuance (up to 90s)...")
-		leCertIssuer = waitForTrustedCert(cfg.Hostname, 90*time.Second)
-		if leCertIssuer != "" {
-			leCertOK = true
-			fmt.Fprintf(cmd.OutOrStdout(), " issued by %s\n", leCertIssuer)
+		servedCert = waitForTrustedCert(cfg.Hostname, 90*time.Second)
+		if servedCert != nil {
+			fmt.Fprintf(cmd.OutOrStdout(), " issued by %s\n", servedCert.Issuer)
 		} else {
 			fmt.Fprintln(cmd.OutOrStdout(), " not yet")
 			leCertError = scrapeTraefikACMEError()
 		}
-	} else {
+	} else if !ownCert {
 		fmt.Fprintln(cmd.OutOrStdout(), " DNS not live yet (see banner for retry command)")
 	}
 
@@ -377,14 +399,24 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	fmt.Fprintln(cmd.OutOrStdout(), "     publish for it. (From the CLI: 'vectis domain add'.)")
 	fmt.Fprintln(cmd.OutOrStdout())
 	// TLS footer varies based on what actually happened with cert issuance.
-	// Happy path (leCertOK): one-line confirmation, issuer name named.
+	// Happy path (servedCert): one-line confirmation, issuer name named.
 	// Failed path (leCertError != ""): surface the actual ACME error so
 	// the operator can act on it instead of guessing at DNS propagation.
 	// Unknown path (!dnsLive or verification timed out without a log hit):
 	// fall back to the old generic hint.
 	switch {
-	case leCertOK:
-		fmt.Fprintf(cmd.OutOrStdout(), "  TLS cert: issued by %s — admin URL is trusted and ready.\n", leCertIssuer)
+	case ownCert && servedCert != nil:
+		fmt.Fprintf(cmd.OutOrStdout(), "  TLS cert: your own, valid until %s. To renew it, put the new\n", servedCert.NotAfter.UTC().Format("2 January 2006"))
+		fmt.Fprintln(cmd.OutOrStdout(), "  files in the place of the old ones: web and mail load them")
+		fmt.Fprintln(cmd.OutOrStdout(), "  within a minute.")
+	case ownCert:
+		fmt.Fprintln(cmd.OutOrStdout(), red("  TLS cert: web doesn't present your certificate yet."))
+		for _, w := range certWarns {
+			fmt.Fprintf(cmd.OutOrStdout(), "  %s: %s\n", w.Field, w.Message)
+		}
+		fmt.Fprintln(cmd.OutOrStdout(), "  See also: docker logs vectis-cert-extractor")
+	case servedCert != nil:
+		fmt.Fprintf(cmd.OutOrStdout(), "  TLS cert: issued by %s — admin URL is trusted and ready.\n", servedCert.Issuer)
 	case leCertError != "":
 		fmt.Fprintln(cmd.OutOrStdout(), red("  TLS cert: Let's Encrypt did NOT issue a cert. Traefik says:"))
 		fmt.Fprintf(cmd.OutOrStdout(), "    %s\n", leCertError)
@@ -719,58 +751,21 @@ func generateRandomPassword(nbytes int) (string, error) {
 
 // waitForTrustedCert polls the local Traefik listener on :443 for up to
 // timeout looking for a cert whose issuer is NOT Traefik's built-in
-// default. Returns the issuer CN (e.g. "R12" for Let's Encrypt) on
-// success, or "" on timeout.
+// default. Returns it (its issuer is e.g. "R12" for Let's Encrypt), or nil on
+// timeout.
 //
-// Uses crypto/tls.Dial with InsecureSkipVerify because we're only
-// inspecting the cert metadata, not trusting it for communication. SNI
-// is set to hostname so Traefik serves the right cert instead of the
-// default.
-//
-// When Traefik hasn't yet obtained a cert (rate-limited, challenge
-// failed, still retrying), it serves a self-signed "TRAEFIK DEFAULT
-// CERT" — issuer.CommonName == "TRAEFIK DEFAULT CERT". We treat any
-// non-default issuer as success, including custom intermediates, so
+// When Traefik hasn't yet obtained a cert (rate-limited, challenge failed, still
+// retrying), it serves its self-signed default. Any other issuer counts, so
 // operators using a non-Let's-Encrypt ACME CA don't false-fail here.
-func waitForTrustedCert(hostname string, timeout time.Duration) string {
-	deadline := time.Now().Add(timeout)
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-
-	for time.Now().Before(deadline) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		rawConn, err := dialer.DialContext(ctx, "tcp", "127.0.0.1:443")
-		cancel()
-		if err != nil {
-			time.Sleep(3 * time.Second)
-			continue
+func waitForTrustedCert(hostname string, timeout time.Duration) *vectistls.ServedCert {
+	web := vectistls.Listeners("127.0.0.1", "", "")[0]
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(3 * time.Second) {
+		cert, err := vectistls.FetchServedCert(context.Background(), web, hostname)
+		if err == nil && !cert.Temporary {
+			return cert
 		}
-		conn := tls.Client(rawConn, &tls.Config{
-			ServerName:         hostname,
-			InsecureSkipVerify: true, //nolint:gosec // inspecting only
-		})
-		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-			_ = conn.Close()
-			time.Sleep(3 * time.Second)
-			continue
-		}
-		if err := conn.Handshake(); err != nil {
-			_ = conn.Close()
-			time.Sleep(3 * time.Second)
-			continue
-		}
-		certs := conn.ConnectionState().PeerCertificates
-		_ = conn.Close()
-		if len(certs) == 0 {
-			time.Sleep(3 * time.Second)
-			continue
-		}
-		issuer := certs[0].Issuer.CommonName
-		if issuer != "" && !strings.Contains(strings.ToUpper(issuer), "TRAEFIK") {
-			return issuer
-		}
-		time.Sleep(3 * time.Second)
 	}
-	return ""
+	return nil
 }
 
 // scrapeTraefikACMEError runs `docker logs --since=2m vectis-traefik`

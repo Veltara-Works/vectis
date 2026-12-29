@@ -4,17 +4,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/Veltara-Works/vectis/internal/backup"
+	"github.com/Veltara-Works/vectis/internal/engine"
 	"github.com/Veltara-Works/vectis/internal/logging"
+	"github.com/Veltara-Works/vectis/internal/orchestrator"
+	"github.com/Veltara-Works/vectis/internal/version"
 )
 
 // apiContainerName is the container that mounts both the mail-data volume and
@@ -84,9 +90,12 @@ var backupCreateCmd = &cobra.Command{
 var backupRestoreCmd = &cobra.Command{
 	Use:   "restore <path>",
 	Short: "Restore from a backup archive",
-	Long:  "Restores database, mail data, config, and DKIM keys from a backup archive. Requires --confirm flag.",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runBackupRestore,
+	Long: "Stops the services and restores a backup: the database, the configuration and the\n" +
+		"DKIM keys are replaced with those from the backup, and its mail is added to the mail\n" +
+		"on the server. Mail that is there already stays, so messages that were deleted or\n" +
+		"moved since the backup come back. Requires the --confirm flag.",
+	Args: cobra.ExactArgs(1),
+	RunE: runBackupRestore,
 }
 
 var backupListCmd = &cobra.Command{
@@ -96,9 +105,10 @@ var backupListCmd = &cobra.Command{
 }
 
 var (
-	backupOutput  string
-	backupConfirm bool
-	backupDBHost  string
+	backupOutput   string
+	backupConfirm  bool
+	backupDBHost   string
+	backupSkipMail bool
 )
 
 func runBackupCreate(cmd *cobra.Command, args []string) error {
@@ -331,9 +341,7 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 		os.Exit(1)
 	}
 
-	// Reject incremental archives (BAK-1): the restore path treats every archive
-	// as a full snapshot and clears the maildir before unpacking, so restoring an
-	// incremental alone would erase all mail older than its parent full backup.
+	// Reject incremental archives (BAK-1).
 	if backup.IsIncrementalArchiveName(backupPath) {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", backup.ErrIncrementalRestore)
 		os.Exit(1)
@@ -373,28 +381,63 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 		cfg.EncryptionKey = secrets.API.Secret
 	}
 
+	cfg.ValkeyPassword = secrets.Valkey.Password
+	cfg.SkipMail = backupSkipMail
+
 	mgr := backup.NewManager(nil, logger, cfg)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
+	unlock, err := lockConfigApply(cfg.ConfigDir)
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
+		os.Exit(1)
+	}
+	defer unlock()
+
+	// After Ctrl-C or a lost connection, too, the restore has to end properly: it
+	// starts the services again.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE)
+	defer stop()
+	defer context.AfterFunc(ctx, func() {
+		fmt.Fprintln(cmd.ErrOrStderr(), "\nInterrupted. If the database isn't restored yet, nothing changes, otherwise the restore finishes. "+
+			"Please wait until the services have started again.")
+	})()
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Hour)
 	defer cancel()
 
 	if !quiet {
 		fmt.Fprintf(cmd.OutOrStdout(), "Restoring from %s...\n", backupPath)
 	}
 
-	if err := mgr.Restore(ctx, backupPath, nil); err != nil {
+	mailRestored, err := mgr.Restore(ctx, backupPath, nil)
+	compose, _ := os.ReadFile(cfg.ComposePath) // the restored one
+	running := engine.ComposeImageTag(compose)
+	if errors.Is(err, backup.ErrConfigNotWritten) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: the backup is restored and the services are running, but %s.\n"+
+			"Until that is done, mail from the restored domains may go out unsigned. To finish, %s\n",
+			err, howToFinish(version.Version, running))
+		os.Exit(1)
+	}
+	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: restore failed: %s\n", err)
 		os.Exit(1)
 	}
 
 	if jsonOutput {
 		out, _ := json.MarshalIndent(map[string]any{
-			"status":      "completed",
-			"backup_path": backupPath,
+			"status":        "completed",
+			"backup_path":   backupPath,
+			"mail_restored": mailRestored,
 		}, "", "  ")
 		fmt.Fprintln(cmd.OutOrStdout(), string(out))
 	} else if !quiet {
 		fmt.Fprintln(cmd.OutOrStdout(), "\nRestore complete. All services restarted.")
+		if !mailRestored && !backupSkipMail {
+			fmt.Fprintln(cmd.OutOrStdout(), "This backup has no mail in it. The mail on the server is as it was.")
+		}
+		if order, cmpErr := orchestrator.CompareReleaseTags(running, version.Version); cmpErr == nil && order < 0 {
+			fmt.Fprintf(cmd.OutOrStdout(), "The server runs %s now, the release the backup is from. "+
+				"To update it, run: sudo vectis update plan && sudo vectis update apply\n", running)
+		}
 	}
 
 	return nil
@@ -584,6 +627,7 @@ func init() {
 	backupCreateCmd.Flags().StringVar(&backupOutput, "output", "", "Output path for the backup archive")
 	backupCreateCmd.Flags().StringVar(&backupDBHost, "db-host", "", "Dump the DB over TCP from this directly-reachable Postgres host (requires pg_dump on the host) instead of docker exec into the vectis-postgres container")
 	backupRestoreCmd.Flags().BoolVar(&backupConfirm, "confirm", false, "Confirm destructive restore operation")
+	backupRestoreCmd.Flags().BoolVar(&backupSkipMail, "skip-mail", false, "Leave the mail on the server as it is, for example if only the database is damaged")
 	backupRestoreCmd.Flags().StringVar(&backupDBHost, "db-host", "", "Restore the DB over TCP to this directly-reachable Postgres host as the superuser (requires psql on the host) instead of docker exec into the vectis-postgres container")
 
 	backupCmd.AddCommand(backupCreateCmd)

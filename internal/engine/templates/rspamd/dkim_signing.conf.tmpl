@@ -5,9 +5,76 @@
 allow_username_mismatch = true;
 
 {{ range .Domains }}{{ if and .Active .DKIMEnabled .DKIMKeyPath }}domain {
-    {{ .Name }} {
+    {{ lower .Name }} {
         selector = "{{ .DKIMSelector }}";
         path = "{{ .DKIMKeyPath }}";
     }
 }
 {{ end }}{{ end }}
+# Which keys sign a message (#431). On its own, rspamd reduces the visible
+# sender's domain to the registered one (use_esld) and signs with that key only,
+# so mail from a hosted news.example.com stays unsigned when example.com isn't
+# hosted here. This signs with
+#   1. the closest hosted domain: news.example.com itself, or example.com for a
+#      name that isn't hosted, such as the server's own hostname. Someone at
+#      shop.example.com doesn't get the key of news.example.com;
+#   2. the registered domain as well, if it is hosted: the signature rspamd would
+#      have made. It keeps mail valid while the subdomain's record isn't
+#      published yet.
+# The function takes over the module's own checks, so it repeats the ones that
+# apply. If it can't be loaded, rspamd logs an error and signs as described
+# above. No dollar signs in here: they'd be read as variables.
+sign_condition = <<EOD
+return function(task)
+  -- Only mail this server sends: from someone signed in, or from itself.
+  local user, ip = task:get_user(), task:get_from_ip()
+  if not user and not (ip and ip:is_local()) then return nil end
+  if task:has_pre_result() then
+    local action = task:get_metric_action()
+    if action == 'reject' or action == 'drop' or action == 'soft reject' then return nil end
+  end
+
+  -- Exactly one visible sender.
+  local header = task:get_from('mime')
+  if not header or not header[1] or header[2] then return nil end
+  local from = string.lower(header[1].domain or '')
+  if from == '' then return nil end
+
+  -- It has to share its registered domain with the envelope sender or, where a
+  -- signed-in user sends without one (read receipts), with the account.
+  local util = require 'rspamd_util'
+  local registered = util.get_tld(from)
+  local envelope = (task:get_from('smtp') or {})[1] or {}
+  local owner
+  if (envelope.addr or '') ~= '' then
+    owner = envelope.domain or ''
+  elseif user then
+    owner = string.match(user, '.*@(.*)') or ''
+  end
+  if owner then
+    owner = string.lower(owner)
+    if util.get_tld(owner) ~= registered then return nil end
+  end
+
+  -- The domain blocks above, read once per worker.
+  local hosted = rspamd_plugins.vectis_dkim_domains
+  if not hosted then
+    hosted = (rspamd_config:get_all_opt('dkim_signing') or {}).domain or {}
+    rspamd_plugins.vectis_dkim_domains = hosted
+  end
+
+  local keys = {}
+  local function add(name)
+    local key = hosted[name]
+    if key then keys[#keys + 1] = { domain = name, selector = key.selector, key = key.path } end
+  end
+  local closest = from
+  while closest and not hosted[closest] do closest = string.match(closest, '%.(.+)') end
+  local function within(name, parent)
+    return name == parent or string.sub(name, -#parent - 1) == '.' .. parent
+  end
+  if closest and (not owner or within(owner, closest)) then add(closest) end
+  if closest ~= registered then add(registered) end
+  if keys[1] then return keys end
+end
+EOD;

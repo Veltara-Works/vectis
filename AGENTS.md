@@ -28,7 +28,8 @@
   socket, each with the least capability for one need: `orchestrator` (`:ro`,
   the primary socket-holder; full stack lifecycle), `promtail` (`:ro`, log-label
   discovery), and `cert-extractor` (RW, to `docker exec` a reload in the mail
-  stack on cert rotation). No other container gets the socket; any new code that
+  stack on cert rotation, and to restart Traefik when the operator's own
+  certificate changes). No other container gets the socket; any new code that
   needs to manage containers belongs in the orchestrator.
 - **Migrations are forward-only.** Rollback is via `pg_dump` snapshot restore,
   not down-migrations. `.down.sql` files exist for tooling convention only.
@@ -48,7 +49,7 @@
 | Cache / queue | Valkey (containerised)                     |
 | Mail stack   | Postfix, Dovecot, Rspamd, ClamAV (optional) |
 | Reverse proxy | Traefik (containerised)                    |
-| TLS certs    | ACME via Traefik + cert-extractor sidecar   |
+| TLS certs    | ACME via Traefik, or your own; cert-extractor sidecar |
 | Migrations   | `golang-migrate`, embedded in the Go binary |
 
 ## Repository layout

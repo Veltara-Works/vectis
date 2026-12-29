@@ -92,6 +92,10 @@ func runDomainAdd(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.ErrOrStderr(), spamThresholdFlagRemoved)
 		os.Exit(2)
 	}
+	if !repository.ValidDomainName(domainName) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %q is not a valid domain name\n", domainName)
+		os.Exit(1)
+	}
 
 	pool, secrets, cleanup := connectDB(cmd)
 	defer cleanup()
@@ -107,6 +111,11 @@ func runDomainAdd(cmd *cobra.Command, args []string) error {
 	existing, _ := repo.GetByName(ctx, domainName)
 	if existing != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: domain %s already exists\n", domainName)
+		os.Exit(1)
+	}
+	before, err := readDomainData(ctx, pool)
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
 		os.Exit(1)
 	}
 
@@ -138,6 +147,7 @@ func runDomainAdd(cmd *cobra.Command, args []string) error {
 			domain, _ = repo.GetByID(ctx, domain.ID)
 		}
 	}
+	applyErr := applyDomainChange(ctx, cmd, pool, before)
 
 	if jsonOutput {
 		out, _ := json.MarshalIndent(domain, "", "  ")
@@ -155,6 +165,13 @@ func runDomainAdd(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(cmd.OutOrStdout(), "  SPF:   %s\n", dkim.SPFRecord(""))
 			fmt.Fprintf(cmd.OutOrStdout(), "  DMARC: %s\n", dkim.DMARCRecord(domainName))
 		}
+	}
+	if applyErr != nil {
+		effect := ""
+		if kp != nil {
+			effect = ", so mail from " + domainName + " is not DKIM-signed yet"
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "\nWarning: the mail filter was not updated%s: %s\n", effect, applyErr)
 	}
 	return nil
 }
@@ -260,6 +277,11 @@ func runDomainRemove(cmd *cobra.Command, args []string) error {
 		os.Exit(1)
 	}
 
+	before, err := readDomainData(ctx, pool)
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
+		os.Exit(1)
+	}
 	deleted, err := repo.Delete(ctx, domain.ID)
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
@@ -269,6 +291,7 @@ func runDomainRemove(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: domain %s not found\n", domainRemoveName)
 		os.Exit(1)
 	}
+	applyErr := applyDomainChange(ctx, cmd, pool, before)
 
 	if jsonOutput {
 		out, _ := json.MarshalIndent(map[string]string{
@@ -278,8 +301,9 @@ func runDomainRemove(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), string(out))
 	} else {
 		fmt.Fprintf(cmd.OutOrStdout(), "Domain %s removed.\n", domainRemoveName)
-		fmt.Fprintln(cmd.OutOrStdout(),
-			"Note: run 'vectis config apply' so DKIM/spam service config no longer references the removed domain.")
+	}
+	if applyErr != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: the mail filter still lists %s: %s\n", domainRemoveName, applyErr)
 	}
 	return nil
 }

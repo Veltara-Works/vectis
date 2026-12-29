@@ -114,10 +114,7 @@ func runHealth(cmd *cobra.Command, args []string) error {
 		parts := strings.Split(out, "|")
 		if len(parts) >= 5 {
 			d.Status = parts[0]
-			d.Health = parts[1]
-			if d.Health == "" {
-				d.Health = "no healthcheck"
-			}
+			d.Health = healthOrNone(parts[1])
 			d.Image = parts[2]
 			d.RestartCnt = parts[4]
 
@@ -139,7 +136,7 @@ func runHealth(cmd *cobra.Command, args []string) error {
 			d.Ports = strings.Join(portParts, ", ")
 		}
 
-		if d.Health != "healthy" && d.Health != "no healthcheck" {
+		if !isUp(d.Status, d.Health) {
 			unhealthy++
 		}
 
@@ -152,10 +149,10 @@ func runHealth(cmd *cobra.Command, args []string) error {
 	} else {
 		for _, d := range details {
 			icon := "✓"
-			if d.Health == "unhealthy" || d.Status == "not found" {
-				icon = "✗"
-			} else if d.Health == "starting" {
+			if d.Health == "starting" {
 				icon = "…"
+			} else if !isUp(d.Status, d.Health) {
+				icon = "✗"
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s %-12s status=%-10s health=%-12s uptime=%-12s restarts=%s\n",
 				icon, d.Name, d.Status, d.Health, d.Uptime, d.RestartCnt)
@@ -169,6 +166,23 @@ func runHealth(cmd *cobra.Command, args []string) error {
 		os.Exit(1)
 	}
 	return nil
+}
+
+const noHealthcheck = "no healthcheck"
+
+// healthOrNone names the health of a container without a healthcheck, for which
+// docker reports nothing or "none".
+func healthOrNone(health string) string {
+	if health == "" || health == "none" {
+		return noHealthcheck
+	}
+	return health
+}
+
+// isUp reports whether a container works as far as docker can tell: healthy, or
+// running if it has no healthcheck (cert-extractor).
+func isUp(status, health string) bool {
+	return health == "healthy" || (health == noHealthcheck && status == "running")
 }
 
 func getServiceStatuses() ([]serviceStatus, int) {
