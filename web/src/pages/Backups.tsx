@@ -225,15 +225,18 @@ export default function BackupsPage() {
                 {restoreHelp === b.name && (
                   <tr>
                     <td colSpan={4}>
-                      <p style={{ marginTop: 0 }}>Sign in to the server itself and run this command:</p>
-                      <p>
-                        <code className="mono" style={{ overflowWrap: 'anywhere' }}>{restoreCommand(b.path)}</code>{' '}
-                        <button className="btn btn-sm" onClick={() => copyCommand(b.path)}>{copied ? 'Copied!' : 'Copy'}</button>
-                      </p>
-                      <p className="text-muted" style={{ marginBottom: 0 }}>
-                        It replaces all accounts, domains and settings with those from the backup, and adds the mail from the
-                        backup to the mail on the server. Mail is down while it runs.
-                      </p>
+                      {/* On a phone the table scrolls sideways, and the button is at its right end. */}
+                      <div style={{ position: 'sticky', left: '0.75rem', maxWidth: 'min(100%, calc(100vw - 4rem))' }}>
+                        <p className="mb-1">Sign in to the server itself and run this command:</p>
+                        <p className="mb-1">
+                          <code className="mono" style={{ overflowWrap: 'anywhere' }}>{restoreCommand(b.path)}</code>{' '}
+                          <button className="btn btn-sm" onClick={() => copyCommand(b.path)}>{copied ? 'Copied!' : 'Copy'}</button>
+                        </p>
+                        <p className="text-muted">
+                          It replaces all accounts, domains and settings with those from the backup, and adds the mail from the
+                          backup to the mail on the server. Mail is down while it runs.
+                        </p>
+                      </div>
                     </td>
                   </tr>
                 )}
