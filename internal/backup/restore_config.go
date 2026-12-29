@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Veltara-Works/vectis/internal/orchestrator"
@@ -24,6 +25,9 @@ const (
 	valkeyReadyTimeout = 30 * time.Second
 	// configWriteTimeout is more than the two minutes the orchestrator allows itself.
 	configWriteTimeout = 3 * time.Minute
+	// composeTimeout includes the download of the images on a new server, or for the
+	// backup of another release.
+	composeTimeout = 30 * time.Minute
 )
 
 // writeServerConfig has the server write its generated configuration from the
@@ -109,8 +113,18 @@ func (m *Manager) valkeyCLI(ctx context.Context, args ...string) (string, error)
 	return strings.TrimSpace(string(out)), nil
 }
 
+// compose runs docker compose to its end, also after Ctrl-C. If it gets stopped while
+// it replaces a container, that container keeps a temporary name for good.
 func (m *Manager) compose(ctx context.Context, args ...string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), composeTimeout)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, "docker", append([]string{"compose", "-f", m.cfg.ComposePath}, args...)...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // the terminal sends Ctrl-C to the whole process group
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.WaitDelay = 10 * time.Second
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("docker compose %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(output)))
 	}

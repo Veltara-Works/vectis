@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react'
+import { Fragment, useState, useEffect, useMemo } from 'react'
 import { api } from '../api/client.ts'
 import { extractError } from '../lib/errors.ts'
 import { formatSize } from '../lib/format.ts'
@@ -19,7 +19,8 @@ export default function BackupsPage() {
   const [creating, setCreating] = useState(false)
   const [jobId, setJobId] = useState<string | null>(null)
   const [jobStatus, setJobStatus] = useState<string | null>(null)
-  const [restoring, setRestoring] = useState<string | null>(null)
+  const [restoreHelp, setRestoreHelp] = useState<string | null>(null) // name of the backup it is open for
+  const [copied, setCopied] = useState(false)
 
   // Schedule & retention settings (DB-backed, hot-reloaded server-side on save).
   const [enabled, setEnabled] = useState(false)
@@ -118,17 +119,16 @@ export default function BackupsPage() {
     }
   }
 
-  const handleRestore = async (name: string) => {
-    if (!confirm(`Restore from backup "${name}"? This is a destructive operation that will replace the current database.`)) return
-    setRestoring(name)
-    setError(''); setSuccess('')
+  // A restore stops this very server, so it runs from the command line.
+  const restoreCommand = (path: string) => `sudo vectis backup restore ${path} --confirm`
+
+  const copyCommand = async (path: string) => {
     try {
-      const result = await api.backupRestore(name)
-      setSuccess(result.message || 'Restore job started')
-    } catch (err: unknown) {
-      setError(extractError(err, 'Failed to start restore'))
-    } finally {
-      setRestoring(null)
+      await navigator.clipboard.writeText(restoreCommand(path))
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      // No clipboard, for example without HTTPS. The command can still be selected.
     }
   }
 
@@ -210,20 +210,34 @@ export default function BackupsPage() {
           </thead>
           <tbody>
             {backups.map(b => (
-              <tr key={b.name}>
-                <td><strong className="mono">{b.name}</strong></td>
-                <td className="mono">{formatSize(b.size)}</td>
-                <td className="text-muted" style={{ whiteSpace: 'nowrap' }}>{new Date(b.created_at).toLocaleString()}</td>
-                <td>
-                  <button
-                    className="btn btn-sm btn-danger"
-                    onClick={() => handleRestore(b.name)}
-                    disabled={restoring === b.name}
-                  >
-                    {restoring === b.name ? 'Restoring...' : 'Restore'}
-                  </button>
-                </td>
-              </tr>
+              <Fragment key={b.name}>
+                <tr>
+                  <td><strong className="mono">{b.name}</strong></td>
+                  <td className="mono">{formatSize(b.size)}</td>
+                  <td className="text-muted" style={{ whiteSpace: 'nowrap' }}>{new Date(b.created_at).toLocaleString()}</td>
+                  <td>
+                    <button className="btn btn-sm" aria-expanded={restoreHelp === b.name}
+                      onClick={() => { setCopied(false); setRestoreHelp(h => h === b.name ? null : b.name) }}>
+                      How to restore
+                    </button>
+                  </td>
+                </tr>
+                {restoreHelp === b.name && (
+                  <tr>
+                    <td colSpan={4}>
+                      <p style={{ marginTop: 0 }}>Sign in to the server itself and run this command:</p>
+                      <p>
+                        <code className="mono" style={{ overflowWrap: 'anywhere' }}>{restoreCommand(b.path)}</code>{' '}
+                        <button className="btn btn-sm" onClick={() => copyCommand(b.path)}>{copied ? 'Copied!' : 'Copy'}</button>
+                      </p>
+                      <p className="text-muted" style={{ marginBottom: 0 }}>
+                        It replaces all accounts, domains and settings with those from the backup, and adds the mail from the
+                        backup to the mail on the server. Mail is down while it runs.
+                      </p>
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
             ))}
             {backups.length === 0 && <tr><td colSpan={4} className="text-muted">No backups available</td></tr>}
           </tbody>

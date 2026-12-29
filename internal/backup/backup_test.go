@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,6 +145,31 @@ func TestRestoreDirectoryPreservesSecrets(t *testing.T) {
 	}
 	if !strings.Contains(string(cfg), "from-backup") {
 		t.Errorf("config.yaml not restored from backup: %q", cfg)
+	}
+}
+
+// Apart from the preserved files, the folder is afterwards exactly what the backup has.
+func TestRestoreDirectoryReplacesEverything(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		"backup/vectis/config.yaml": "backup", "backup/vectis/tls/a.crt": "backup", "backup/vectis/folder-now/x": "backup", "backup/vectis/file-now": "backup",
+		"etc/vectis/config.yaml": "live", "etc/vectis/tls/b.crt": "live", "etc/vectis/folder-now": "live", "etc/vectis/file-now/x": "live",
+		"etc/vectis/later.yaml": "live", "etc/vectis/later/x": "live", "etc/vectis/secrets.yaml": "secret",
+		"etc/vectis/.vectis-restore-stage-1/vectis/secrets.yaml": "left by a restore that got killed",
+	})
+	m, archive := &Manager{}, filepath.Join(root, "config.tar")
+	if err := m.archiveDirectory(context.Background(), filepath.Join(root, "backup", "vectis"), archive); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.restoreDirectory(context.Background(), archive, filepath.Join(root, "etc", "vectis"), "secrets.yaml*"); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"config.yaml": "backup", "tls/a.crt": "backup", "folder-now/x": "backup", "file-now": "backup", "secrets.yaml": "secret"}
+	if got := readTree(t, filepath.Join(root, "etc", "vectis")); !maps.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if left, _ := filepath.Glob(filepath.Join(root, "etc", "vectis", ".*")); left != nil {
+		t.Errorf("left behind: %v", left)
 	}
 }
 
@@ -331,25 +357,16 @@ func TestIsIncrementalArchiveName(t *testing.T) {
 	}
 }
 
-// TestRestoreRejectsIncrementalByName is the primary BAK-1 guard: Restore and
-// RestoreAsync must refuse an incrementally-named archive up front, before any
-// job is created or destructive step runs. Restoring an incremental via the
-// full-only path clears the maildir and unpacks only the since-parent delta,
-// silently destroying all older mail.
+// TestRestoreRejectsIncrementalByName is the primary BAK-1 guard: Restore must
+// refuse an incrementally-named archive up front, before any job is created or
+// destructive step runs. An incremental has only the mail since its parent.
 func TestRestoreRejectsIncrementalByName(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mgr := NewManager(nil, logger, DefaultConfig())
 	incr := "/var/vectis/backups/vectis-incr-20260101-000000.tar.gz.enc"
 
-	if err := mgr.Restore(context.Background(), incr, nil); !errors.Is(err, ErrIncrementalRestore) {
+	if _, err := mgr.Restore(context.Background(), incr, nil); !errors.Is(err, ErrIncrementalRestore) {
 		t.Fatalf("Restore(incremental) = %v, want ErrIncrementalRestore", err)
-	}
-	jobID, err := mgr.RestoreAsync(context.Background(), incr, nil)
-	if !errors.Is(err, ErrIncrementalRestore) {
-		t.Fatalf("RestoreAsync(incremental) err = %v, want ErrIncrementalRestore", err)
-	}
-	if jobID != "" {
-		t.Errorf("RestoreAsync(incremental) job ID = %q, want empty (no job started)", jobID)
 	}
 }
 
@@ -401,7 +418,7 @@ func TestRestoreRejectsIncrementalMarkerNonDestructive(t *testing.T) {
 		t.Fatalf("createFinalArchive: %v", err)
 	}
 
-	if err := mgr.Restore(context.Background(), archivePath, nil); !errors.Is(err, ErrIncrementalRestore) {
+	if _, err := mgr.Restore(context.Background(), archivePath, nil); !errors.Is(err, ErrIncrementalRestore) {
 		t.Fatalf("Restore(renamed incremental) = %v, want ErrIncrementalRestore", err)
 	}
 

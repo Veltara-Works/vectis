@@ -11,6 +11,30 @@ import (
 	"time"
 )
 
+// Ctrl-C between two calls of docker compose stops the restore, during one it waits
+// for the end.
+func TestComposeRunsToItsEnd(t *testing.T) {
+	bin := t.TempDir()
+	done := filepath.Join(bin, "done")
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nsleep 0.5\necho \"$*\" >>'"+done+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	mgr := NewManager(nil, quietLogger(), DefaultConfig())
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	if err := mgr.stopServices(ctx); err != nil {
+		t.Errorf("interrupted: %v", err)
+	}
+	if err := mgr.startServices(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("started after the interruption: %v", err)
+	}
+	if b, _ := os.ReadFile(done); string(b) != "compose -f "+mgr.cfg.ComposePath+" stop\n" {
+		t.Errorf("calls to their end: %q", b)
+	}
+}
+
 func TestWaitForConfig(t *testing.T) {
 	type look struct {
 		healthy bool
@@ -101,7 +125,7 @@ func TestRestoreWritesConfigBeforeServicesStart(t *testing.T) {
 				return configErr
 			}
 
-			err := mgr.Restore(context.Background(), archive, nil)
+			_, err := mgr.Restore(context.Background(), archive, nil)
 			if configErr == nil && err != nil {
 				t.Errorf("Restore: %v", err)
 			}

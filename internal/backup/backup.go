@@ -18,11 +18,13 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/argon2"
 
+	"github.com/Veltara-Works/vectis/internal/database"
 	"github.com/Veltara-Works/vectis/internal/repository"
 )
 
@@ -55,12 +57,10 @@ const backupTypeMarkerFile = "backup-type.txt"
 
 // ErrIncrementalRestore is returned when a direct restore is attempted against
 // an incremental archive. An incremental holds only the mail changed since its
-// parent full backup; the direct restore path treats every archive as a full
-// snapshot and clears the maildir before unpacking, so restoring an incremental
-// on its own permanently destroys all mail older than the parent. Chain restore
-// (full + subsequent incrementals) is not yet wired into the restore path, so
-// the only safe operation today is restoring the base full backup.
-var ErrIncrementalRestore = errors.New("cannot restore an incremental backup directly: it holds only the changes since its parent full backup, and restoring it alone would erase all older mail — restore the base full backup instead (the archive whose name has no \"-incr-\" segment)")
+// parent full backup, so on its own it brings back a mail server without the older
+// mail. Chain restore (full + subsequent incrementals) is not yet wired into the
+// restore path: what can be restored today is the base full backup.
+var ErrIncrementalRestore = errors.New("cannot restore an incremental backup directly: it holds only the changes since its parent full backup, without the older mail — restore the base full backup instead (the archive whose name has no \"-incr-\" segment)")
 
 // IsIncrementalArchiveName reports whether the given backup path or filename
 // names an incremental archive, based on the vectis-incr- naming convention.
@@ -105,6 +105,9 @@ type Config struct {
 
 	// ValkeyPassword lets a restore on the host reach Valkey (writeServerConfig).
 	ValkeyPassword string
+
+	// SkipMail makes a restore leave the mail on the server as it is.
+	SkipMail bool
 
 	// Docker compose path for stopping/starting services.
 	ComposePath string
@@ -167,9 +170,11 @@ type Manager struct {
 	startServicesFn func(context.Context) error
 	healthCheckFn   func(context.Context) error
 
-	// writeConfigFn writes the generated configuration for the restored data. In
-	// the api container, which can't control the other services, it does nothing.
+	// writeConfigFn writes the generated configuration for the restored data.
 	writeConfigFn func(context.Context) error
+
+	// mailDirFn finds the folder a restore puts the mail into.
+	mailDirFn func(context.Context) (string, error)
 
 	// dumpDBFn writes the database dump; restoreDBFn loads a SQL dump back into
 	// Postgres; ensureDBUpFn makes sure the DB container is running before that
@@ -198,9 +203,7 @@ func NewManager(db *pgxpool.Pool, logger *slog.Logger, cfg Config) *Manager {
 	m.startServicesFn = m.startServices
 	m.healthCheckFn = m.healthCheck
 	m.writeConfigFn = m.writeServerConfig
-	if db != nil {
-		m.writeConfigFn = func(context.Context) error { return nil }
-	}
+	m.mailDirFn = m.findMailDir
 	if db != nil || cfg.DirectDB {
 		// Reachable-DB path: either a real pool (in-app/api container, reachable
 		// over the Docker network as cfg.DBUser) or an operator-supplied --db-host
@@ -469,7 +472,7 @@ func (m *Manager) reconcileManifest() {
 // os.RemoveAll, orphaning the working tree — which for a full backup holds the
 // whole mail-data.tar (tens of GB) — in /tmp until the host-root disk fills.
 // "vectis-backup-" also covers "vectis-backup-incr-"; "vectis-restore-" also
-// covers "vectis-restore-keep-". The restore staging dir (.vectis-restore-stage-)
+// covers "vectis-restore-keep-". The restore staging dir (stagingPrefix)
 // is deliberately NOT here: it lives inside the restore target dir, never /tmp.
 var tempDirPrefixes = []string{"vectis-backup-", "vectis-incr-apply-", "vectis-restore-"}
 
@@ -780,6 +783,7 @@ func (m *Manager) archiveDirectoryNewer(ctx context.Context, srcDir, dstPath str
 	cmd := exec.CommandContext(ctx, "tar",
 		"-cf", dstPath,
 		"--newer="+sinceStr,
+		"--exclude", stagingPrefix+"*",
 		"-C", filepath.Dir(srcDir),
 		filepath.Base(srcDir),
 	)
@@ -825,7 +829,7 @@ func (m *Manager) RestoreChain(ctx context.Context, triggeredBy *string) error {
 		"chain_length", len(chain))
 
 	// Restore the full backup first.
-	if err := m.Restore(ctx, chain[0].Path, triggeredBy); err != nil {
+	if _, err := m.Restore(ctx, chain[0].Path, triggeredBy); err != nil {
 		return fmt.Errorf("restore full backup: %w", err)
 	}
 
@@ -895,15 +899,14 @@ func (m *Manager) applyIncremental(ctx context.Context, archivePath string) erro
 	return nil
 }
 
-// Restore restores from a backup archive. This is a destructive operation:
-// it stops services, restores database, mail data, config, and DKIM keys,
-// then restarts services and runs a health check.
-func (m *Manager) Restore(ctx context.Context, backupPath string, triggeredBy *string) error {
-	// Reject an incremental archive up front (BAK-1): the restore path below
-	// treats every archive as a full snapshot and clears the maildir before
-	// unpacking, so restoring an incremental alone destroys all older mail.
+// Restore restores from a backup archive. It stops the services, replaces the
+// database, the configuration and the DKIM keys, adds the mail to the mail on the
+// server, then starts the services and runs a health check. mailRestored is false
+// if the backup has no mail in it, or with SkipMail.
+func (m *Manager) Restore(ctx context.Context, backupPath string, triggeredBy *string) (mailRestored bool, err error) {
+	// Reject an incremental archive up front (BAK-1).
 	if IsIncrementalArchiveName(backupPath) {
-		return ErrIncrementalRestore
+		return false, ErrIncrementalRestore
 	}
 
 	// No separate validate pre-flight: runRestore decrypts/extracts the archive
@@ -912,60 +915,27 @@ func (m *Manager) Restore(ctx context.Context, backupPath string, triggeredBy *s
 	// decrypt the whole (multi-GB) archive a second time.
 	jobID, err := m.jobCreate(ctx, "restore", triggeredBy)
 	if err != nil {
-		return fmt.Errorf("create restore job: %w", err)
+		return false, fmt.Errorf("create restore job: %w", err)
 	}
 
-	if err := m.runRestore(ctx, jobID, backupPath); err != nil {
+	mailRestored, err = m.runRestore(ctx, jobID, backupPath)
+	if err != nil {
 		m.jobFail(ctx, jobID, err.Error())
-		return err
+		return mailRestored, err
 	}
 
 	if err := m.jobComplete(ctx, jobID, backupPath); err != nil {
 		m.logger.Error("failed to mark restore job complete", "error", err)
 	}
 
-	return nil
+	return mailRestored, nil
 }
 
-// RestoreAsync triggers a restore asynchronously and returns the job ID.
-func (m *Manager) RestoreAsync(ctx context.Context, backupPath string, triggeredBy *string) (string, error) {
-	// Reject an incremental archive up front (BAK-1) — see Restore. Doing it here,
-	// before the job is created and the goroutine is launched, gives the caller an
-	// immediate, clear error instead of an async job that fails mid-restore.
-	if IsIncrementalArchiveName(backupPath) {
-		return "", ErrIncrementalRestore
-	}
-
-	// No synchronous validate pre-flight: it would fully decrypt a multi-GB .enc
-	// archive before returning the 202 (blocking the request past its timeout,
-	// which validateArchive couldn't honour anyway). runRestore decrypts as its
-	// first step, before any destructive action, so a bad archive still fails the
-	// job cleanly — surfaced via job status, not a hung request.
-	jobID, err := m.jobCreate(ctx, "restore", triggeredBy)
-	if err != nil {
-		return "", fmt.Errorf("create restore job: %w", err)
-	}
-
-	go func() {
-		bgCtx := context.Background()
-		if err := m.runRestore(bgCtx, jobID, backupPath); err != nil {
-			m.logger.Error("async restore failed", "job_id", jobID, "error", err)
-			m.jobFail(bgCtx, jobID, err.Error())
-			return
-		}
-		if err := m.jobComplete(bgCtx, jobID, backupPath); err != nil {
-			m.logger.Error("failed to mark async restore complete", "job_id", jobID, "error", err)
-		}
-	}()
-
-	return jobID, nil
-}
-
-func (m *Manager) runRestore(ctx context.Context, jobID, backupPath string) error {
+func (m *Manager) runRestore(ctx context.Context, jobID, backupPath string) (mailRestored bool, err error) {
 	// Extract archive to temp dir.
 	tmpDir, err := os.MkdirTemp("", "vectis-restore-*")
 	if err != nil {
-		return fmt.Errorf("create temp dir: %w", err)
+		return false, fmt.Errorf("create temp dir: %w", err)
 	}
 	defer os.RemoveAll(tmpDir)
 
@@ -977,134 +947,94 @@ func (m *Manager) runRestore(ctx context.Context, jobID, backupPath string) erro
 	if strings.HasSuffix(backupPath, ".enc") {
 		// Decrypt first.
 		if m.cfg.EncryptionKey == "" {
-			return fmt.Errorf("backup is encrypted but no encryption key is configured")
+			return false, fmt.Errorf("backup is encrypted but no encryption key is configured")
 		}
 		m.jobProgress(ctx, jobID, 3, "Decrypting backup archive")
 		m.logger.Info("restore: decrypting archive", "job_id", jobID)
 
 		decryptedPath := filepath.Join(tmpDir, "backup.tar.gz")
 		if err := decryptFile(backupPath, decryptedPath, m.cfg.EncryptionKey); err != nil {
-			return fmt.Errorf("decrypt archive: %w", err)
+			return false, fmt.Errorf("decrypt archive: %w", err)
 		}
 		extractPath = decryptedPath
 	}
 
 	cmd := exec.CommandContext(ctx, "tar", "-xzf", extractPath, "-C", tmpDir)
 	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("extract archive: %w: %s", err, string(output))
+		return false, fmt.Errorf("extract archive: %w: %s", err, string(output))
+	}
+	if extractPath != backupPath {
+		os.Remove(extractPath) // the decrypted copy is as big as the backup
 	}
 	m.jobProgress(ctx, jobID, 15, "Archive extracted")
 
 	// Guard (BAK-1): reject an incremental archive that slipped past the filename
-	// check in Restore/RestoreAsync (e.g. a manually renamed file). The in-archive
-	// marker is the authoritative record of the backup type; a full backup writes
-	// no marker. This runs after extraction but before any service is stopped or
-	// data is cleared, so a mislabelled incremental is caught non-destructively.
+	// check in Restore (e.g. a manually renamed file). The in-archive marker is the
+	// authoritative record of the backup type; a full backup writes no marker. This
+	// runs after extraction but before any service is stopped or data is changed, so
+	// a mislabelled incremental is caught non-destructively.
 	//
 	// Fail CLOSED: a missing marker (os.IsNotExist) is the expected full-backup
 	// case and proceeds, but any other read error (permission, corruption) must
-	// abort — silently skipping the guard on an unreadable marker could still wipe
-	// mail. The archive was just extracted into our own 0700 tmpDir, so a non-
+	// abort. The archive was just extracted into our own 0700 tmpDir, so a non-
 	// NotExist error here is abnormal and treated as fatal.
 	markerBytes, markerErr := os.ReadFile(filepath.Join(tmpDir, backupTypeMarkerFile))
 	switch {
 	case markerErr == nil:
 		if strings.TrimSpace(string(markerBytes)) == string(BackupIncremental) {
 			m.logger.Warn("restore: refusing incremental archive (type marker)", "job_id", jobID, "path", backupPath)
-			return ErrIncrementalRestore
+			return false, ErrIncrementalRestore
 		}
 	case !os.IsNotExist(markerErr):
-		return fmt.Errorf("read backup type marker: %w", markerErr)
+		return false, fmt.Errorf("read backup type marker: %w", markerErr)
 	}
 
-	// Step 2: Stop services (15% -> 25%)
-	m.jobProgress(ctx, jobID, 18, "Stopping services")
+	// Step 2: Unpack the mail next to the mail on the server (15% -> 40%). A
+	// damaged archive or a full disk shows here, before anything has changed.
+	m.jobProgress(ctx, jobID, 18, "Unpacking mail")
+	m.logger.Info("restore: unpacking mail", "job_id", jobID)
+
+	mailArchive := filepath.Join(tmpDir, "mail-data.tar")
+	mail, err := m.stageMail(ctx, mailArchive)
+	if err != nil {
+		return false, fmt.Errorf("unpack the mail, nothing was changed: %w", err)
+	}
+	defer mail.remove()
+	os.Remove(mailArchive) // it takes as much space as the mail
+
+	// Step 3: Stop services (40% -> 45%)
+	m.jobProgress(ctx, jobID, 40, "Stopping services")
 	m.logger.Info("restore: stopping services", "job_id", jobID)
 
 	if err := m.stopServicesFn(ctx); err != nil {
 		m.logger.Warn("restore: failed to stop services (may not be running)", "error", err)
 	}
-	m.jobProgress(ctx, jobID, 25, "Services stopped")
+	m.jobProgress(ctx, jobID, 45, "Services stopped")
 
-	// Step 3: Restore database (25% -> 50%)
-	dbDump := filepath.Join(tmpDir, "database.sql")
-	if _, err := os.Stat(dbDump); err == nil {
-		// The stop above took everything down, but the DB load targets a LIVE
-		// Postgres (the host path drives it via `docker exec`, which needs a
-		// running container). Bring the DB back up before loading.
-		if err := m.ensureDBUpFn(ctx); err != nil {
-			return fmt.Errorf("ensure database up before restore: %w", err)
-		}
-		m.jobProgress(ctx, jobID, 30, "Restoring database")
-		m.logger.Info("restore: restoring database", "job_id", jobID)
-
-		if err := m.restoreDBFn(ctx, dbDump); err != nil {
-			return fmt.Errorf("restore database: %w", err)
-		}
-	} else {
-		m.logger.Warn("restore: no database dump found in archive", "job_id", jobID)
+	// Step 4: Put the data back (45% -> 85%), then write the configuration for it,
+	// also if only a part of the data is back.
+	changed, dataErr := m.restoreData(ctx, jobID, tmpDir, mail)
+	var configErr error
+	if changed {
+		m.jobProgress(ctx, jobID, 86, "Writing the server's configuration")
+		m.logger.Info("restore: writing the server's configuration", "job_id", jobID)
+		configErr = m.writeConfigFn(context.WithoutCancel(ctx))
 	}
-	m.jobProgress(ctx, jobID, 50, "Database restored")
 
-	// Step 4: Restore mail data (50% -> 70%)
-	mailArchive := filepath.Join(tmpDir, "mail-data.tar")
-	if _, err := os.Stat(mailArchive); err == nil {
-		m.jobProgress(ctx, jobID, 55, "Restoring mail data")
-		m.logger.Info("restore: restoring mail data", "job_id", jobID)
-
-		if err := m.restoreDirectory(ctx, mailArchive, m.cfg.MailDataDir); err != nil {
-			return fmt.Errorf("restore mail data: %w", err)
-		}
-	} else {
-		m.logger.Warn("restore: no mail data archive found", "job_id", jobID)
-	}
-	m.jobProgress(ctx, jobID, 70, "Mail data restored")
-
-	// Step 5: Restore config files (70% -> 80%)
-	configArchive := filepath.Join(tmpDir, "config.tar")
-	if _, err := os.Stat(configArchive); err == nil {
-		m.jobProgress(ctx, jobID, 75, "Restoring configuration")
-		m.logger.Info("restore: restoring config", "job_id", jobID)
-
-		// Preserve secrets.yaml*: it is never in a backup (excluded for
-		// security) and must survive the config-dir replace (Finding E).
-		if err := m.restoreDirectory(ctx, configArchive, m.cfg.ConfigDir, "secrets.yaml*"); err != nil {
-			return fmt.Errorf("restore config: %w", err)
-		}
-	} else {
-		m.logger.Warn("restore: no config archive found", "job_id", jobID)
-	}
-	m.jobProgress(ctx, jobID, 80, "Configuration restored")
-
-	// Step 6: Restore DKIM keys (80% -> 85%)
-	dkimArchive := filepath.Join(tmpDir, "dkim.tar")
-	if _, err := os.Stat(dkimArchive); err == nil {
-		m.jobProgress(ctx, jobID, 82, "Restoring DKIM keys")
-		m.logger.Info("restore: restoring DKIM keys", "job_id", jobID)
-
-		if err := m.restoreDirectory(ctx, dkimArchive, m.cfg.DKIMDir); err != nil {
-			return fmt.Errorf("restore DKIM keys: %w", err)
-		}
-	} else {
-		m.logger.Warn("restore: no DKIM archive found", "job_id", jobID)
-	}
-	m.jobProgress(ctx, jobID, 85, "DKIM keys restored")
-
-	// Step 7: Write the configuration, then start services (85% -> 95%). The data
-	// is restored by now, so the services start even if the first part fails.
-	m.jobProgress(ctx, jobID, 86, "Writing the server's configuration")
-	m.logger.Info("restore: writing the server's configuration", "job_id", jobID)
-	configErr := m.writeConfigFn(ctx)
-
+	// Step 5: Start services (88% -> 95%). Whatever went wrong before, also if the
+	// time ran out, the server has to come up again.
 	m.jobProgress(ctx, jobID, 88, "Starting services")
 	m.logger.Info("restore: starting services", "job_id", jobID)
 
-	if err := m.startServicesFn(ctx); err != nil {
-		return fmt.Errorf("start services: %w", err)
+	if err := m.startServicesFn(context.WithoutCancel(ctx)); err != nil {
+		return false, errors.Join(dataErr, fmt.Errorf("start services: %w", err))
+	}
+	if dataErr != nil {
+		return false, dataErr
 	}
 	m.jobProgress(ctx, jobID, 95, "Services started")
 
-	// Step 8: Health check (95% -> 100%)
+	// Step 6: Health check (95% -> 100%)
 	m.jobProgress(ctx, jobID, 96, "Running health checks")
 	m.logger.Info("restore: running health checks", "job_id", jobID)
 
@@ -1114,10 +1044,74 @@ func (m *Manager) runRestore(ctx context.Context, jobID, backupPath string) erro
 	}
 
 	if configErr != nil {
-		return fmt.Errorf("%w: %w", ErrConfigNotWritten, configErr)
+		return mail.to != "", fmt.Errorf("%w: %w", ErrConfigNotWritten, configErr)
 	}
 	m.logger.Info("restore complete", "job_id", jobID, "backup_path", backupPath)
-	return nil
+	return mail.to != "", nil
+}
+
+// restoreData puts the unpacked backup in tmpDir back, while the services are
+// stopped. It reports whether it has changed anything, also with an error.
+func (m *Manager) restoreData(ctx context.Context, jobID, tmpDir string, mail stagedMail) (changed bool, err error) {
+	var done []string
+	failed := func(part string, err error) (bool, error) {
+		if done != nil {
+			err = fmt.Errorf("%w. Restored so far: %s", err, strings.Join(done, ", "))
+		}
+		return true, fmt.Errorf("restore %s: %w. To finish, run the same command again", part, err)
+	}
+	dbDump := filepath.Join(tmpDir, "database.sql")
+	if _, err := os.Stat(dbDump); err == nil {
+		// Everything is stopped, but the load needs a running Postgres.
+		if err := m.ensureDBUpFn(ctx); err != nil {
+			return false, fmt.Errorf("start the database, nothing was changed: %w", err)
+		}
+		m.jobProgress(ctx, jobID, 50, "Restoring database")
+		m.logger.Info("restore: restoring database", "job_id", jobID)
+
+		if err := m.restoreDBFn(ctx, dbDump); err != nil {
+			return false, fmt.Errorf("restore database, nothing was changed: %w", err)
+		}
+		done = append(done, "database")
+	} else {
+		m.logger.Warn("restore: no database dump found in archive", "job_id", jobID)
+	}
+	// From here on the restore finishes, also after Ctrl-C: half of it would be worse.
+	ctx = context.WithoutCancel(ctx)
+
+	if mail.to != "" {
+		m.jobProgress(ctx, jobID, 65, "Adding mail")
+		m.logger.Info("restore: adding the mail that is not on the server", "job_id", jobID)
+		if err := addMissing(mail.from, mail.to); err != nil {
+			return failed("mail", err)
+		}
+		done = append(done, "mail")
+	}
+
+	for _, part := range []struct {
+		name, archive, dir string
+		progress           int
+		keep               []string
+	}{
+		// secrets.yaml* is never in a backup (excluded for security) and must
+		// survive the config-dir replace (Finding E).
+		{"configuration", "config.tar", m.cfg.ConfigDir, 75, []string{"secrets.yaml*"}},
+		{"DKIM keys", "dkim.tar", m.cfg.DKIMDir, 82, nil},
+	} {
+		archive := filepath.Join(tmpDir, part.archive)
+		if _, err := os.Stat(archive); err != nil {
+			m.logger.Warn("restore: no "+part.name+" found in archive", "job_id", jobID)
+			continue
+		}
+		m.jobProgress(ctx, jobID, part.progress, "Restoring "+part.name)
+		m.logger.Info("restore: restoring "+part.name, "job_id", jobID)
+		if err := m.restoreDirectory(ctx, archive, part.dir, part.keep...); err != nil {
+			return failed(part.name, err)
+		}
+		done = append(done, part.name)
+	}
+	m.jobProgress(ctx, jobID, 85, "Data restored")
+	return true, nil
 }
 
 // List returns available backup archives on disk with metadata.
@@ -1265,74 +1259,39 @@ func (m *Manager) dumpDatabaseViaDocker(ctx context.Context, dstPath string) err
 	return nil
 }
 
-// restoreDatabase restores a database from a SQL dump using psql.
+// restoreDatabase loads a SQL dump over TCP, as cfg.DBUser: the superuser, see
+// database.LoadDump.
 func (m *Manager) restoreDatabase(ctx context.Context, dumpPath string) error {
-	args := []string{
+	cmd := exec.CommandContext(ctx, "psql",
 		"--host", m.cfg.DBHost,
 		"--port", fmt.Sprintf("%d", m.cfg.DBPort),
 		"--username", m.cfg.DBUser,
 		"--dbname", m.cfg.DBName,
 		"--no-password",
-		"--single-transaction",
-		"--file", dumpPath,
-	}
-
-	cmd := exec.CommandContext(ctx, "psql", args...)
-	cmd.Env = append(os.Environ(), fmt.Sprintf("PGPASSWORD=%s", m.cfg.DBPassword))
-
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("psql restore failed: %w: %s", err, string(output))
-	}
-
-	m.logger.Info("database restored", "path", dumpPath)
-	return nil
+	)
+	cmd.Env = append(os.Environ(), "PGPASSWORD="+m.cfg.DBPassword)
+	return m.loadDump(cmd, dumpPath)
 }
 
 // restoreDatabaseViaDocker loads a SQL dump into the Postgres container as the
-// superuser via `docker exec`. This is the production (host) restore path: the
-// host running `vectis backup restore` cannot resolve the Docker-internal
-// "postgres" hostname, may not have psql installed, and the app user cannot
-// restore superuser-owned extension objects (pgcrypto fails with
-// "must be owner of extension"). Executing psql inside the container as the
-// superuser over the local socket sidesteps all three. (Finding B, 2026-05-30
-// Scenario-B DR drill.) The integration test overrides restoreDBFn with the
-// TCP-based restoreDatabase because CI has no DB container to exec into.
+// superuser. This is the production (host) restore path: the host can't resolve
+// the Docker-internal "postgres" hostname and may not have psql installed.
+// (Finding B, 2026-05-30 Scenario-B DR drill.) The integration test overrides
+// restoreDBFn with the TCP-based restoreDatabase because CI has no DB container.
 func (m *Manager) restoreDatabaseViaDocker(ctx context.Context, dumpPath string) error {
+	return m.loadDump(database.ContainerPSQL(ctx, m.cfg.DBContainer, m.cfg.DBSuperuser, m.cfg.DBName, m.cfg.SuperuserPassword), dumpPath)
+}
+
+func (m *Manager) loadDump(psql *exec.Cmd, dumpPath string) error {
 	f, err := os.Open(dumpPath)
 	if err != nil {
 		return fmt.Errorf("open database dump: %w", err)
 	}
 	defer f.Close()
-
-	args := []string{"exec", "-i"}
-	if m.cfg.SuperuserPassword != "" {
-		// Belt-and-suspenders: the local socket connection is usually trust/peer
-		// (no password), but pass it in case pg_hba requires it. Pass the env
-		// NAME only in argv and supply the value via the docker client's own
-		// environment, so the password never appears in `ps`/process listings.
-		args = append(args, "-e", "PGPASSWORD")
+	if err := database.LoadDump(psql, f); err != nil {
+		return err
 	}
-	args = append(args,
-		m.cfg.DBContainer,
-		"psql",
-		"-U", m.cfg.DBSuperuser,
-		"-d", m.cfg.DBName,
-		"-v", "ON_ERROR_STOP=1",
-		"--single-transaction",
-	)
-
-	cmd := exec.CommandContext(ctx, "docker", args...)
-	if m.cfg.SuperuserPassword != "" {
-		cmd.Env = append(os.Environ(), "PGPASSWORD="+m.cfg.SuperuserPassword)
-	}
-	cmd.Stdin = f
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("docker exec psql restore failed: %w: %s", err, string(output))
-	}
-
-	m.logger.Info("database restored via docker exec", "container", m.cfg.DBContainer, "path", dumpPath)
+	m.logger.Info("database restored", "path", dumpPath)
 	return nil
 }
 
@@ -1340,12 +1299,8 @@ func (m *Manager) restoreDatabaseViaDocker(ctx context.Context, dumpPath string)
 // accept connections, so the docker-exec DB restore has a live target after the
 // preceding stop took everything down.
 func (m *Manager) ensureDBUp(ctx context.Context) error {
-	up := exec.CommandContext(ctx, "docker", "compose",
-		"-f", m.cfg.ComposePath,
-		"up", "-d", m.cfg.DBService,
-	)
-	if output, err := up.CombinedOutput(); err != nil {
-		return fmt.Errorf("docker compose up -d %s: %w: %s", m.cfg.DBService, err, string(output))
+	if err := m.compose(ctx, "up", "-d", m.cfg.DBService); err != nil {
+		return err
 	}
 
 	// Wait (bounded) for Postgres to be ready for connections.
@@ -1379,7 +1334,7 @@ func (m *Manager) archiveDirectoryExcluding(ctx context.Context, srcDir, dstPath
 		return err
 	}
 
-	args := []string{"-cf", dstPath, "-C", filepath.Dir(srcDir)}
+	args := []string{"-cf", dstPath, "-C", filepath.Dir(srcDir), "--exclude", stagingPrefix + "*"}
 	for name := range exclude {
 		args = append(args, "--exclude", name)
 	}
@@ -1453,31 +1408,12 @@ func (m *Manager) restoreDirectory(ctx context.Context, archivePath, targetDir s
 		}
 	}
 
-	// Extract into a staging dir INSIDE targetDir (always same filesystem as the
-	// final content). The archive contains `base` as its top-level directory, so
-	// it lands at staging/base. A failure here leaves the live target completely
-	// untouched.
-	staging, err := os.MkdirTemp(targetDir, ".vectis-restore-stage-*")
+	staged, err := unpackInside(ctx, archivePath, targetDir, base)
 	if err != nil {
-		return fmt.Errorf("create restore staging dir: %w", err)
+		return err
 	}
+	staging := filepath.Dir(staged)
 	defer os.RemoveAll(staging)
-
-	cmd := exec.CommandContext(ctx, "tar", "-xf", archivePath, "-C", staging)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("tar extract failed for %s: %w: %s", archivePath, err, string(output))
-	}
-
-	// Verify the archive actually produced the expected directory before we touch
-	// the live target — guards against a truncated inner tar that extracted
-	// nothing useful (validateArchive only checks the outer .tar.gz). Lstat, not
-	// Stat, so a symlinked top-level entry can't masquerade as the real directory
-	// and be swapped in / written through (audit U-5).
-	staged := filepath.Join(staging, base)
-	if fi, statErr := os.Lstat(staged); statErr != nil || !fi.IsDir() {
-		return fmt.Errorf("restore archive did not contain expected directory %q", base)
-	}
 
 	// Fold the preserved files into the staged copy so the swapped-in content
 	// carries them.
@@ -1488,36 +1424,80 @@ func (m *Manager) restoreDirectory(ctx context.Context, archivePath, targetDir s
 	}
 
 	// Swap: the replacement is now fully staged and verified, so it is finally
-	// safe to drop the live content. Remove every existing child of targetDir
-	// except the staging dir, then move the staged children into place with
-	// same-filesystem renames. targetDir itself is never renamed, so a mountpoint
-	// target is fine.
-	stagingName := filepath.Base(staging)
+	// safe to replace the live content, with same-filesystem renames. A rename
+	// replaces a file in one step, so secrets.yaml is there at every moment, even if
+	// the process gets killed. A folder has to move out of the way first. targetDir
+	// itself is never renamed, so a mountpoint target is fine.
 	entries, err := os.ReadDir(targetDir)
 	if err != nil {
 		return fmt.Errorf("read target dir: %w", err)
 	}
+	stagedEntries, err := os.ReadDir(staged)
+	if err != nil {
+		return fmt.Errorf("read staged dir: %w", err)
+	}
+	replaced, err := os.MkdirTemp(staging, "replaced-*")
+	if err != nil {
+		return fmt.Errorf("create folder for the replaced entries: %w", err)
+	}
+	restored := map[string]bool{filepath.Base(staging): true}
+	for _, e := range stagedEntries {
+		restored[e.Name()] = true
+		to := filepath.Join(targetDir, e.Name())
+		if there, err := os.Lstat(to); err == nil && (there.IsDir() || e.IsDir()) {
+			if err := os.Rename(to, filepath.Join(replaced, e.Name())); err != nil {
+				return fmt.Errorf("replace entry %s: %w", e.Name(), err)
+			}
+		}
+		if err := os.Rename(filepath.Join(staged, e.Name()), to); err != nil {
+			return fmt.Errorf("move restored entry %s into place: %w", e.Name(), err)
+		}
+	}
 	for _, e := range entries {
-		if e.Name() == stagingName {
+		if restored[e.Name()] {
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(targetDir, e.Name())); err != nil {
 			return fmt.Errorf("clear target entry %s: %w", e.Name(), err)
 		}
 	}
-	stagedEntries, err := os.ReadDir(staged)
-	if err != nil {
-		return fmt.Errorf("read staged dir: %w", err)
-	}
-	for _, e := range stagedEntries {
-		from := filepath.Join(staged, e.Name())
-		to := filepath.Join(targetDir, e.Name())
-		if err := os.Rename(from, to); err != nil {
-			return fmt.Errorf("move restored entry %s into place: %w", e.Name(), err)
-		}
-	}
 
 	return nil
+}
+
+// stagingPrefix starts the name of a folder that a restore unpacks into. One that is
+// still there was left by a restore that got killed. It never belongs in a backup.
+const stagingPrefix = ".vectis-restore-stage-"
+
+// unpackInside extracts a tar archive into a new folder inside dir, so always on
+// the same filesystem as what is there, and returns the path of its top-level
+// directory base. After a failure nothing is left behind.
+func unpackInside(ctx context.Context, archivePath, dir, base string) (string, error) {
+	staging, err := os.MkdirTemp(dir, stagingPrefix+"*")
+	if err != nil {
+		return "", fmt.Errorf("create restore staging dir: %w", err)
+	}
+	// The names of users and groups in the archive are those of the container that
+	// made it. On this server they may stand for others: only the numbers count.
+	cmd := exec.CommandContext(ctx, "tar", "--numeric-owner", "-xf", archivePath, "-C", staging)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // Ctrl-C ends the context, and only that
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		os.RemoveAll(staging)
+		return "", fmt.Errorf("tar extract failed for %s: %w: %s", archivePath, err, string(output))
+	}
+
+	// Verify the archive actually produced the expected directory before anyone
+	// touches the live data — guards against a truncated inner tar that extracted
+	// nothing useful (validateArchive only checks the outer .tar.gz). Lstat, not
+	// Stat, so a symlinked top-level entry can't masquerade as the real directory
+	// and be swapped in / written through (audit U-5).
+	staged := filepath.Join(staging, base)
+	if fi, statErr := os.Lstat(staged); statErr != nil || !fi.IsDir() {
+		os.RemoveAll(staging)
+		return "", fmt.Errorf("restore archive did not contain expected directory %q", base)
+	}
+	return staged, nil
 }
 
 // copyFilePreserve copies src to dst preserving its permission bits. Used to
@@ -1699,28 +1679,12 @@ func validateTarGzStream(r io.Reader) (hasDB bool, err error) {
 
 // stopServices stops all Docker Compose services.
 func (m *Manager) stopServices(ctx context.Context) error {
-	cmd := exec.CommandContext(ctx, "docker", "compose",
-		"-f", m.cfg.ComposePath,
-		"stop",
-	)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("docker compose stop: %w: %s", err, string(output))
-	}
-	return nil
+	return m.compose(ctx, "stop")
 }
 
 // startServices starts all Docker Compose services.
 func (m *Manager) startServices(ctx context.Context) error {
-	cmd := exec.CommandContext(ctx, "docker", "compose",
-		"-f", m.cfg.ComposePath,
-		"up", "-d",
-	)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("docker compose up: %w: %s", err, string(output))
-	}
-	return nil
+	return m.compose(ctx, "up", "-d")
 }
 
 // healthCheck runs docker compose ps to verify services are running.

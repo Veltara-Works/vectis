@@ -532,8 +532,6 @@ export const api = {
     request<Array<{ path: string; name: string; size: number; created_at: string }>>('GET', '/backup/list'),
   backupStatus: (jobId: string) =>
     request<{ id: string; status: string; error?: string; started_at: string; completed_at?: string }>('GET', `/backup/status/${jobId}`),
-  backupRestore: (id: string) =>
-    request<{ message?: string }>('POST', `/backup/restore/${id}`, undefined, { 'X-Confirm-Restore': 'true' }),
   backupGetSettings: () =>
     request<{ enabled: boolean; schedule: string; timezone: string; retain_days: number; from_db: boolean; next_run?: string }>('GET', '/backup/settings'),
   backupUpdateSettings: (s: { enabled: boolean; schedule: string; timezone: string; retain_days: number }) =>

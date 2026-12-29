@@ -82,6 +82,10 @@ Key behaviours, all visible in the `dsar.erase` audit entry:
   mailbox/mail/metadata, it is re-purged the moment the server boots. This
   is the EDPB Feb-2026 coordinated-enforcement top finding. List recorded
   erasures with `vectis dsar erasures` (or `GET …/admin/dsar/erasures`).
+  `vectis backup restore` carries the tombstones that are newer than the
+  backup over into the restored database (since v0.1.72). A **new** server
+  has none to carry over: after a restore there, repeat the erasures made
+  since the backup.
 - **Audit + billing retained** under Art. 17(3) — the erasure does not
   touch the audit trail or billing records. Document this in your response.
 - **Backups are never edited** (ICO "beyond use + overwrite on schedule")

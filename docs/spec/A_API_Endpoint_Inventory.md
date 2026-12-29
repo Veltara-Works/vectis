@@ -418,7 +418,7 @@ State transitions are documented in [Spec D — Orchestrator State Machine](D_Or
 | POST | /api/v1/backup/incremental | Trigger incremental backup | super |
 | GET | /api/v1/backup/status/{jobId} | Check backup-job progress | super |
 | GET | /api/v1/backup/list | List available backups | super |
-| POST | /api/v1/backup/restore/{id} | Trigger restore (`X-Confirm-Restore: true`) | super |
+| POST | /api/v1/backup/restore/{id} | None. Answers 410 `RESTORE_ON_SERVER`: a restore stops the API itself, so it runs on the server with `vectis backup restore` (Spec E) | super |
 
 ### Backup as async job
 

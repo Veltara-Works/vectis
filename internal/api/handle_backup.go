@@ -136,81 +136,11 @@ func (s *Server) handleBackupList(w http.ResponseWriter, r *http.Request) {
 
 // --- POST /api/v1/backup/restore/{id} ---
 
+// handleBackupRestore only says how to restore. The api runs in one of the
+// containers that have to stop for it, so the command on the server does the work.
 func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
-	// Require X-Confirm-Restore header for destructive operation.
-	if r.Header.Get("X-Confirm-Restore") != "true" {
-		respondError(w, r, http.StatusBadRequest, "CONFIRM_REQUIRED",
-			"Restore is a destructive operation. Set X-Confirm-Restore: true header to proceed.")
-		return
-	}
-
-	backupID := chi.URLParam(r, "id")
-	if backupID == "" {
-		respondError(w, r, http.StatusBadRequest, "MISSING_BACKUP_ID", "Backup ID is required")
-		return
-	}
-
-	adminID := getAdminID(r.Context())
-
-	mgr := s.backupManager()
-	if mgr == nil {
-		respondError(w, r, http.StatusServiceUnavailable, "BACKUP_NOT_CONFIGURED",
-			"Backup manager is not configured")
-		return
-	}
-
-	// Find the backup file. The ID is treated as either a filename or a path.
-	// First try to find it in the backup directory by listing available backups.
-	backups, err := mgr.List()
-	if err != nil {
-		s.logger.Error("backup list failed during restore", "error", err)
-		respondError(w, r, http.StatusInternalServerError, "BACKUP_ERROR", "Failed to list backups")
-		return
-	}
-
-	var backupPath string
-	for _, b := range backups {
-		if b.Name == backupID || b.Path == backupID {
-			backupPath = b.Path
-			break
-		}
-	}
-
-	if backupPath == "" {
-		respondError(w, r, http.StatusNotFound, "BACKUP_NOT_FOUND",
-			"Backup archive not found")
-		return
-	}
-
-	// Reject incremental archives (BAK-1): the restore path treats every archive
-	// as a full snapshot and clears the maildir before unpacking, so restoring an
-	// incremental alone would erase all mail older than its parent full backup.
-	if backup.IsIncrementalArchiveName(backupPath) {
-		respondError(w, r, http.StatusBadRequest, "INCREMENTAL_RESTORE_UNSUPPORTED",
-			backup.ErrIncrementalRestore.Error())
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-
-	var triggeredBy *string
-	if adminID != "" {
-		triggeredBy = &adminID
-	}
-
-	jobID, err := mgr.RestoreAsync(ctx, backupPath, triggeredBy)
-	if err != nil {
-		s.logger.Error("restore failed to start", "error", err, "backup_path", backupPath)
-		respondError(w, r, http.StatusInternalServerError, "RESTORE_ERROR", "Failed to start restore")
-		return
-	}
-
-	respond(w, r, http.StatusAccepted, map[string]string{
-		"job_id":      jobID,
-		"backup_path": backupPath,
-		"message":     "Restore job started",
-	})
+	respondError(w, r, http.StatusGone, "RESTORE_ON_SERVER",
+		"A restore runs on the server itself: sudo vectis backup restore /var/vectis/backups/<name> --confirm")
 }
 
 // --- GET /api/v1/backup/settings ---

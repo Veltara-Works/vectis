@@ -338,19 +338,20 @@ func printRecreateOutcome(cmd *cobra.Command, o *recreateOutcome) {
 	}
 }
 
-// lockConfigApply takes an exclusive, non-blocking lock in the config dir for
+// lockConfigApply takes an exclusive, non-blocking lock on the config dir for
 // the whole config apply, so a second run can't rewrite the compose or configs
-// while the first one's recreate is using them. The lock is released when the
-// process exits.
+// while the first one's recreate is using them. A restore takes it too. The lock is
+// on the directory, because a restore replaces every file in it. It is released when
+// the process exits.
 func lockConfigApply(configDir string) (func(), error) {
-	f, err := os.OpenFile(filepath.Join(configDir, ".config-apply.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.Open(configDir)
 	if err != nil {
-		return nil, fmt.Errorf("open lock file: %w", err)
+		return nil, fmt.Errorf("open config dir: %w", err)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("another `vectis config apply` is running")
+			return nil, fmt.Errorf("another `vectis config apply` or `vectis backup restore` is running")
 		}
 		return nil, fmt.Errorf("lock: %w", err)
 	}
