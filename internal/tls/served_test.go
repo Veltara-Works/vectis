@@ -18,7 +18,8 @@ import (
 
 // serve runs a TLS listener with one certificate. With a greeting it behaves like
 // a mail service: it greets, and reports the client's next line on the channel.
-func serve(t *testing.T, tmpl x509.Certificate, greeting string) (Listener, <-chan string) {
+// The pool is for a client that trusts the certificate.
+func serve(t *testing.T, tmpl x509.Certificate, greeting string) (Listener, *x509.CertPool, <-chan string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -50,7 +51,13 @@ func serve(t *testing.T, tmpl x509.Certificate, greeting string) (Listener, <-ch
 		line, _ := bufio.NewReader(conn).ReadString('\n')
 		said <- line
 	}()
-	return Listener{Name: "smtp", Addr: ln.Addr().String()}, said
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	return Listener{Name: "smtp", Addr: ln.Addr().String()}, pool, said
 }
 
 func TestFetchServedCert(t *testing.T) {
@@ -74,7 +81,7 @@ func TestFetchServedCert(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			l, _ := serve(t, tt.cert, "")
+			l, _, _ := serve(t, tt.cert, "")
 			got, err := FetchServedCert(t.Context(), l, host)
 			if err != nil {
 				t.Fatal(err)
@@ -90,11 +97,18 @@ func TestFetchServedCert(t *testing.T) {
 	}
 }
 
+// The certificate can be trusted, so the connection stays open for a goodbye.
 func TestFetchServedCertLeavesPolitely(t *testing.T) {
-	l, said := serve(t, x509.Certificate{Subject: pkix.Name{CommonName: "x"}, NotAfter: time.Now().Add(time.Hour)}, "220 mail.example.com ESMTP\r\n")
+	const host = "mail.example.com"
+	cert := x509.Certificate{Subject: pkix.Name{CommonName: host}, DNSNames: []string{host}, NotAfter: time.Now().Add(49 * time.Hour)}
+	l, pool, said := serve(t, cert, "220 mail.example.com ESMTP\r\n")
 	l.bye = "QUIT\r\n"
-	if _, err := FetchServedCert(t.Context(), l, "mail.example.com"); err != nil {
+	got, err := fetchServedCert(t.Context(), l, &tls.Config{ServerName: host, RootCAs: pool})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if got.Untrusted != "" || got.DaysLeft != 2 {
+		t.Errorf("untrusted %q, days %d; want trusted, 2", got.Untrusted, got.DaysLeft)
 	}
 	select {
 	case got := <-said:

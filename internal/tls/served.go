@@ -52,13 +52,18 @@ type ServedCert struct {
 // the certificate it gets. This shows what a file can't: whether the service has
 // loaded a renewed certificate.
 func FetchServedCert(ctx context.Context, l Listener, hostname string) (*ServedCert, error) {
+	return fetchServedCert(ctx, l, &tls.Config{ServerName: hostname})
+}
+
+func fetchServedCert(ctx context.Context, l Listener, cfg *tls.Config) (*ServedCert, error) {
 	ctx, cancel := context.WithTimeout(ctx, servedTimeout)
 	defer cancel()
-	d := tls.Dialer{Config: &tls.Config{
-		ServerName:         hostname,
-		InsecureSkipVerify: true, //nolint:gosec // only looks at the certificate, and has to see bad ones too
-	}}
+	d := tls.Dialer{Config: cfg}
 	conn, err := d.DialContext(ctx, "tcp", l.Addr)
+	var refused *tls.CertificateVerificationError
+	if errors.As(err, &refused) && len(refused.UnverifiedCertificates) > 0 {
+		return &ServedCert{CertInfo: certInfo(refused.UnverifiedCertificates[0], time.Now()), Untrusted: reason(refused.Err)}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -76,17 +81,13 @@ func FetchServedCert(ctx context.Context, l Listener, hostname string) (*ServedC
 			_, _ = conn.Write([]byte(l.bye))
 		}
 	}
-	return &ServedCert{CertInfo: certInfo(certs[0], time.Now()), Untrusted: untrusted(certs, hostname)}, nil
+	return &ServedCert{CertInfo: certInfo(certs[0], time.Now())}, nil
 }
 
-func untrusted(certs []*x509.Certificate, hostname string) string {
-	intermediates := x509.NewCertPool()
-	for _, c := range certs[1:] {
-		intermediates.AddCert(c)
-	}
-	_, err := certs[0].Verify(x509.VerifyOptions{DNSName: hostname, Intermediates: intermediates})
+// reason says why a certificate was refused.
+func reason(err error) string {
 	var noRoots x509.SystemRootsError
-	if err == nil || errors.As(err, &noRoots) {
+	if errors.As(err, &noRoots) {
 		return "" // without this machine's list of issuers there is nothing to say
 	}
 	return strings.TrimPrefix(err.Error(), "x509: ")
