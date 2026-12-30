@@ -3,11 +3,13 @@ package orchestrator
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // TargetRenderImageRepo is the ghcr repository of the image that carries the
@@ -23,11 +25,23 @@ import (
 // Must stay in sync with the api image ref in templates/docker-compose.yml.tmpl.
 const TargetRenderImageRepo = "ghcr.io/veltara-works/vectis-api"
 
-// renderViaTargetImage runs the target release image's `vectis config generate`
-// in a throwaway container and returns the rendered docker-compose.yml bytes and
-// the per-service config files. The orchestrator stays a thin executor: it pulls
-// the image, runs the generate, and reads the result — the NEW image owns all
-// template logic.
+// renderViaTargetImage pulls the api image of a release and has it render the
+// configuration, see renderViaImage.
+func (o *Orchestrator) renderViaTargetImage(ctx context.Context, releaseTag, jobID string) (composeYAML []byte, configs []ConfigFile, err error) {
+	if releaseTag == "" {
+		return nil, nil, fmt.Errorf("renderViaTargetImage: empty releaseTag")
+	}
+	image := TargetRenderImageRepo + ":" + releaseTag
+	if err := o.docker.PullImageRef(ctx, image, o.cfg.ImagePullTimeout); err != nil {
+		return nil, nil, fmt.Errorf("pull target render image %s: %w", image, err)
+	}
+	return o.renderViaImage(ctx, image, jobID)
+}
+
+// renderViaImage runs an api image's `vectis config generate` in a throwaway
+// container and returns the rendered docker-compose.yml bytes and the per-service
+// config files. The orchestrator stays a thin executor: it runs the generate and
+// reads the result — the image owns all template logic.
 //
 // Mechanics (docker-in-docker bind-mount aware):
 //   - Input: the host config dir (cfg.ConfigDirHost, e.g. /etc/vectis) is mounted
@@ -42,18 +56,13 @@ const TargetRenderImageRepo = "ghcr.io/veltara-works/vectis-api"
 //     via --db-host.
 //
 // The scratch dir is always removed before returning.
-func (o *Orchestrator) renderViaTargetImage(ctx context.Context, releaseTag, jobID string) (composeYAML []byte, configs []ConfigFile, err error) {
-	if releaseTag == "" {
-		return nil, nil, fmt.Errorf("renderViaTargetImage: empty releaseTag")
-	}
+func (o *Orchestrator) renderViaImage(ctx context.Context, image, jobID string) (composeYAML []byte, configs []ConfigFile, err error) {
 	if o.cfg.GeneratedConfigDir == "" {
-		return nil, nil, fmt.Errorf("renderViaTargetImage: GeneratedConfigDir not configured")
+		return nil, nil, fmt.Errorf("renderViaImage: GeneratedConfigDir not configured")
 	}
 	if o.cfg.ConfigDirHost == "" {
-		return nil, nil, fmt.Errorf("renderViaTargetImage: ConfigDirHost not configured")
+		return nil, nil, fmt.Errorf("renderViaImage: ConfigDirHost not configured")
 	}
-
-	image := TargetRenderImageRepo + ":" + releaseTag
 
 	// Scratch dir lives under the host-shared generated-configs root so the
 	// same absolute path is valid both inside the orchestrator container (to
@@ -69,18 +78,13 @@ func (o *Orchestrator) renderViaTargetImage(ctx context.Context, releaseTag, job
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
 
-	// Pull the target image first so render doesn't depend on it being pre-present.
-	if err := o.docker.PullImageRef(ctx, image, o.cfg.ImagePullTimeout); err != nil {
-		return nil, nil, fmt.Errorf("pull target render image %s: %w", image, err)
-	}
-
 	if err := o.docker.RenderConfigsViaImage(ctx, RenderRequest{
 		Image:         image,
 		ConfigDirHost: o.cfg.ConfigDirHost,
 		OutDirHost:    scratch,
 		DBHost:        o.cfg.DBHost,
 	}); err != nil {
-		return nil, nil, fmt.Errorf("render via target image %s: %w", image, err)
+		return nil, nil, fmt.Errorf("render via image %s: %w", image, err)
 	}
 
 	// Read results back. docker-compose.yml at the root is the compose; every
@@ -101,6 +105,59 @@ func (o *Orchestrator) renderViaTargetImage(ctx context.Context, releaseTag, job
 	}
 
 	return composeYAML, configs, nil
+}
+
+// rewriteConfigs has the version in the compose file write the per-service configs for
+// the domains and settings that there are now. The files that a rollback puts back are
+// from before the update.
+func (o *Orchestrator) rewriteConfigs(ctx context.Context) error {
+	if len(o.cfg.ComposePaths) == 0 {
+		return errors.New("no compose file configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second) // it normally takes a second or two
+	defer cancel()
+	compose, err := os.ReadFile(o.cfg.ComposePaths[0])
+	if err != nil {
+		return err
+	}
+	images, err := parseComposeServiceImages(compose)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", o.cfg.ComposePaths[0], err)
+	}
+	_, files, err := o.renderViaImage(ctx, images["api"], "rollback")
+	if err != nil {
+		return err
+	}
+	var changed []string
+	for _, f := range files {
+		path := filepath.Join(o.cfg.GeneratedConfigDir, f.RelPath)
+		old, err := os.ReadFile(path)
+		if err == nil && bytes.Equal(old, f.Content) {
+			continue
+		}
+		// `config generate` writes empty spam lists if it can't read them. The headers to remove come with the domains.
+		spamList := strings.HasPrefix(f.RelPath, "rspamd/maps/") && f.RelPath != "rspamd/maps/strip_headers.map"
+		if spamList && hasEntries(old) && !hasEntries(f.Content) {
+			o.logger.Warn("a list without entries does not replace the one that is there", "file", f.RelPath)
+			continue
+		}
+		if err := writeAtomicFile(path, f.Content, f.Mode); err != nil {
+			return fmt.Errorf("write %s: %w", f.RelPath, err)
+		}
+		changed = append(changed, f.RelPath)
+	}
+	o.logger.Info("configuration written for the domains and settings that there are now", "image", images["api"], "changed", changed)
+	return nil
+}
+
+// hasEntries says whether there is more than comments and empty lines in a list.
+func hasEntries(list []byte) bool {
+	for _, line := range strings.Split(string(list), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			return true
+		}
+	}
+	return false
 }
 
 // collectRenderedConfigs walks a render scratch dir and returns every file

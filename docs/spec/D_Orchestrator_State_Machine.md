@@ -222,7 +222,7 @@ Stop order: right to left (dependents first).
 
 Rollback is triggered either automatically (health check failure) or manually (`POST /rollback`).
 
-A manual rollback undoes the last update: the latest `apply` in `orchestrator_history` that has a snapshot, so the latest one that got as far as changing something. Plans, recreates (D.9a), interrupted rollbacks and updates that stopped before their snapshot don't count. An update keeps its snapshot if its automatic rollback fails, so that somebody can remove the cause and roll back again. If there is no such update, if it has been rolled back completely already, by itself or by hand, or if its snapshot is gone, the request is refused with 409 `NO_SNAPSHOT` and nothing changes. A second rollback of the same update would only bring back the configuration files from before it, without the domains that were added since the first one.
+A manual rollback undoes the last update: the latest `apply` in `orchestrator_history` that has a snapshot, so the latest one that got as far as changing something. Plans, recreates (D.9a), interrupted rollbacks and updates that stopped before their snapshot don't count. An update keeps its snapshot if its automatic rollback fails, so that somebody can remove the cause and roll back again. If there is no such update, if it has been rolled back completely already, by itself or by hand, or if its snapshot is gone, the request is refused with 409 `NO_SNAPSHOT` and nothing changes. A second rollback of the same update would have nothing left to do.
 
 The database only goes back if the update changed its structure (ADR-016, Amendment A). Then accounts, passwords and settings that were changed since the update get lost. A manual rollback, which can come weeks after the update, is therefore refused with 409 `DATABASE_RESTORE` and the time of the snapshot, unless the request says `restore_database: true`. An automatic rollback doesn't ask: its snapshot is only minutes old, and without it the server would stay without a dashboard.
 
@@ -241,8 +241,12 @@ The database only goes back if the update changed its structure (ADR-016, Amendm
      set state = failed (CRITICAL — manual intervention required)
 
 3. REVERT CONTAINERS
-   3.1  Apply previous docker-compose.yml (with previous image tags from orchestrator_history)
-   3.2  Start containers in dependency order
+   3.1  Put back the docker-compose.yml and the configuration files from before the update
+   3.2  Have the previous version write its configuration files again, for the domains and settings
+        that there are now: `vectis config generate` in a throwaway container of its API image
+   → If that fails or takes more than 30 seconds: log a warning and go on with the files from 3.1.
+     Domains that were added since the update are missing in them until the next `vectis config apply`
+   3.3  Recreate the containers and start them in dependency order
 
 4. HEALTH CHECK
    4.1  Wait for all health checks to pass

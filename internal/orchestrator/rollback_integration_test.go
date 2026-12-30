@@ -29,20 +29,13 @@ func testEnv(key, fallback string) string {
 
 // testOrchestrator returns one on the test database. Nothing here may touch a real
 // server: the only program that it finds is a docker that notes its arguments in the
-// returned file and calls everything healthy.
+// returned file, see fakeDocker.
 func testOrchestrator(t *testing.T) (*Orchestrator, string) {
 	t.Helper()
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	bin := t.TempDir()
-	calls := filepath.Join(bin, "calls")
-	script := "#!/bin/sh\necho \"$*\" >>'" + calls + "'\ncase \"$*\" in *--services*) echo api;; *inspect*) echo healthy;; esac\n"
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin)
-
+	calls, _ := fakeDocker(t)
 	pgPort, _ := strconv.Atoi(testEnv("VECTIS_TEST_PG_PORT", "5432"))
 	dbCfg := database.Config{
 		Host: testEnv("VECTIS_TEST_PG_HOST", "127.0.0.1"), Port: pgPort,
@@ -333,5 +326,43 @@ func TestRollbackAfterFailedRollback(t *testing.T) {
 	}
 	if op := waitForEnd(t, o); op.JobID != "job-1" || op.SnapshotPath != snapshot || op.State != StateIdle {
 		t.Errorf("operation %+v at the end", op)
+	}
+}
+
+// A rollback puts back the configs from before the update. Then the previous version
+// writes them again, so that a domain that was added since the update stays in them.
+// If it can't, the rollback goes on with the old ones.
+func TestRollbackWritesConfigs(t *testing.T) {
+	o, calls := testOrchestrator(t)
+	snapshot := testSnapshot(t, o, 0)
+	dir, rendered := t.TempDir(), filepath.Join(filepath.Dir(calls), "rendered")
+	compose := filepath.Join(dir, "docker-compose.yml")
+	o.cfg.ComposePaths, o.cfg.GeneratedConfigDir, o.cfg.ConfigDirHost = []string{compose}, filepath.Join(dir, "generated"), dir
+
+	const before = "services: {api: {image: 'api:v1'}}"
+	writeFiles(t, filepath.Dir(snapshot), map[string]string{
+		filepath.Base(composeBackupPathFor(snapshot)):                             before,
+		filepath.Base(configBackupDirFor(snapshot)) + "/rspamd/dkim_signing.conf": "v1 a.test",
+	})
+	writeFiles(t, rendered, map[string]string{"docker-compose.yml": "services: {}", "rspamd/dkim_signing.conf": "v1 a.test later.test"})
+
+	for _, want := range []string{"v1 a.test later.test", "v1 a.test"} {
+		_ = os.Remove(calls)
+		writeFiles(t, dir, map[string]string{"docker-compose.yml": "services: {api: {image: 'api:v2'}}", "generated/rspamd/dkim_signing.conf": "v2 a.test later.test"})
+		if err := o.doRollback(context.Background(), snapshot); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, "generated/rspamd/dkim_signing.conf")); err != nil || string(got) != want {
+			t.Errorf("config after the rollback: %q, %v, want %q", got, err, want)
+		}
+		if got, err := os.ReadFile(compose); err != nil || string(got) != before {
+			t.Errorf("compose file after the rollback: %q, %v", got, err)
+		}
+		got, _ := os.ReadFile(calls)
+		generate, up := strings.Index(string(got), " api:v1 config generate "), strings.Index(string(got), "up -d")
+		if generate < 0 || up < generate {
+			t.Errorf("the previous version did not write its configuration before the containers started:\n%s", got)
+		}
+		_ = os.RemoveAll(rendered) // the next time it fails
 	}
 }
