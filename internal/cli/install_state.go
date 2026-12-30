@@ -28,7 +28,8 @@ func otherVersionProblem(live []byte, cli string, installed bool) string {
 		return ""
 	}
 	how := "To update it:\n\n    sudo vectis update plan\n    sudo vectis update apply\n\n" +
-		"  If its installation never finished, do the same, then run: sudo vectis install"
+		"  If its installation never finished, do the same. Two minutes later, when the\n" +
+		"  update has replaced its own service too, run: sudo vectis install"
 	if order, err := orchestrator.CompareReleaseTags(cli, running); err == nil && order < 0 {
 		how = "This program is older than the server. To get the latest one: sudo vectis update self"
 	}
