@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -200,10 +201,29 @@ func (s *Server) handleValidateConfig(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// currentSettings returns config.yaml and secrets.yaml as they are now: `vectis config
+// apply` puts changes into effect without restarting the api, which must not bring the
+// settings from its own start back. If they can't be used, it returns those with the error.
+func (s *Server) currentSettings() (*config.VectisConfig, *config.VectisSecrets, error) {
+	if s.configDir == "" {
+		return s.cfg, s.secrets, nil
+	}
+	cfg, secrets, err := config.LoadAll(s.configDir)
+	if err != nil {
+		return s.cfg, s.secrets, err
+	}
+	for _, res := range []*config.ValidationResult{config.ValidateConfig(cfg), config.ValidateSecrets(secrets)} {
+		if len(res.Errors) > 0 {
+			return s.cfg, s.secrets, fmt.Errorf("%s: %s", res.Errors[0].Field, res.Errors[0].Message)
+		}
+	}
+	return cfg, secrets, nil
+}
+
 // filterFiles renders the generated files that this container shares with the server:
 // those of the spam filter. They are the only ones that follow the domains and their
 // lists; all others come from config.yaml and are written by `vectis config apply`.
-func (s *Server) filterFiles(ctx context.Context) ([]engine.GeneratedFile, error) {
+func (s *Server) filterFiles(ctx context.Context, cfg *config.VectisConfig, secrets *config.VectisSecrets) ([]engine.GeneratedFile, error) {
 	domains, err := s.domains.List(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -212,7 +232,7 @@ func (s *Server) filterFiles(ctx context.Context) ([]engine.GeneratedFile, error
 	if err != nil {
 		return nil, err
 	}
-	data := engine.NewTemplateData(s.cfg, s.secrets, domains)
+	data := engine.NewTemplateData(cfg, secrets, domains)
 	data.SpamListEntries = engine.SpamListInfosFrom(entries)
 	files, err := engine.Generate(data)
 	if err != nil {
@@ -231,7 +251,14 @@ func (s *Server) changedFilterFiles(w http.ResponseWriter, r *http.Request) (cha
 			"Configuration not loaded on this server instance")
 		return nil, nil, false
 	}
-	files, err := s.filterFiles(r.Context())
+	cfg, secrets, err := s.currentSettings()
+	if err != nil {
+		s.logger.Error("config: can't use the settings", "error", err)
+		respondError(w, r, http.StatusUnprocessableEntity, "CONFIG_INVALID",
+			"config.yaml or secrets.yaml has an error, nothing was changed. To see it, run on the server: sudo vectis config validate")
+		return nil, nil, false
+	}
+	files, err := s.filterFiles(r.Context(), cfg, secrets)
 	if err != nil {
 		s.logger.Error("config: generate failed", "error", err)
 		respondError(w, r, http.StatusInternalServerError, "GENERATE_ERROR",

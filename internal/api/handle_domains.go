@@ -620,7 +620,11 @@ func (s *Server) regenerateRspamdDKIMConfig() {
 // mounts in docker-compose are always valid.
 func (s *Server) regenerateRspamdSpamConfig() {
 	ctx := context.Background()
-	files, err := s.filterFiles(ctx)
+	cfg, secrets, err := s.currentSettings()
+	if err != nil { // an edit that isn't finished must not keep the lists from working
+		s.logger.Warn("spam config: using the settings from the start of the api", "error", err)
+	}
+	files, err := s.filterFiles(ctx, cfg, secrets)
 	if err != nil {
 		s.logger.Warn("failed to generate spam config", "error", err)
 		return
