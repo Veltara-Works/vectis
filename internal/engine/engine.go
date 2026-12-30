@@ -702,7 +702,9 @@ func Generate(data *TemplateData) ([]GeneratedFile, error) {
 	return files, nil
 }
 
-// WriteFiles writes generated files to the given output directory.
+// WriteFiles writes generated files to the given output directory. A file that
+// already has the content is left alone: a program that watches it, as Traefik does,
+// could read it while it is empty.
 func WriteFiles(outputDir string, files []GeneratedFile) error {
 	for _, f := range files {
 		outPath := filepath.Join(outputDir, f.RelPath)
@@ -714,6 +716,9 @@ func WriteFiles(outputDir string, files []GeneratedFile) error {
 		mode := f.Mode
 		if mode == 0 {
 			mode = 0600
+		}
+		if existing, err := os.ReadFile(outPath); err == nil && bytes.Equal(existing, f.Content) {
+			continue
 		}
 		if err := os.WriteFile(outPath, f.Content, mode); err != nil {
 			return fmt.Errorf("write %s: %w", f.RelPath, err)

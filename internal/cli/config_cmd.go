@@ -830,7 +830,7 @@ func runApply(cmd *cobra.Command, args []string) error {
 
 	if jsonOutput {
 		result := applyResult{
-			FilesWritten: len(files),
+			FilesWritten: len(diffs),
 			Diffs:        diffs,
 			Actions:      actions,
 			Results:      results,
@@ -840,14 +840,13 @@ func runApply(cmd *cobra.Command, args []string) error {
 		out, _ := json.MarshalIndent(result, "", "  ")
 		fmt.Fprintln(cmd.OutOrStdout(), string(out))
 	} else {
-		fmt.Fprintf(cmd.OutOrStdout(), "Wrote %d config file(s) to %s\n", len(files), outputDir)
 		if len(diffs) > 0 {
-			fmt.Fprintf(cmd.OutOrStdout(), "%d file(s) changed:\n", len(diffs))
+			fmt.Fprintf(cmd.OutOrStdout(), "%d config file(s) changed:\n", len(diffs))
 			for _, d := range diffs {
 				fmt.Fprintf(cmd.OutOrStdout(), "  [%s] %s\n", d.Status, d.RelPath)
 			}
 		} else {
-			fmt.Fprintln(cmd.OutOrStdout(), "No files changed.")
+			fmt.Fprintln(cmd.OutOrStdout(), "No config files changed.")
 		}
 
 		if recreate != nil {
