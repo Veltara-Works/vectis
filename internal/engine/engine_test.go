@@ -2711,3 +2711,21 @@ func TestStripHeadersMapEmptyWithoutLists(t *testing.T) {
 		}
 	}
 }
+
+// A changed file that the running service has to load must be in the reload matrix.
+func TestEverySpamFilterFileIsLoaded(t *testing.T) {
+	files, err := Generate(testData())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if !strings.HasPrefix(f.RelPath, "rspamd/") || strings.HasPrefix(f.RelPath, "rspamd/maps/") { // Rspamd watches its maps
+			continue
+		}
+		for _, a := range DetermineActions([]FileDiff{{RelPath: f.RelPath, Status: "modified"}}) {
+			if a.Service == "rspamd" && a.Action == "none" {
+				t.Errorf("a change of %s isn't loaded", f.RelPath)
+			}
+		}
+	}
+}
