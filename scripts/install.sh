@@ -484,9 +484,35 @@ echo -e "${GREEN}===============================================================
 echo -e "${GREEN} Vectis downloaded successfully${NC}"
 echo -e "${GREEN}================================================================${NC}"
 echo ""
+current_hostname=$(config_hostname_value)
+
+# The version of the server, if it has ever been started here. An installation that
+# failed before that goes on with the steps for a new one.
+server_version=$(docker inspect -f '{{.State.StartedAt}} {{.Config.Image}}' vectis-orchestrator 2>/dev/null \
+    | awk '$1 !~ /^0001-/ { sub(/@.*/, "", $2); sub(/.*:/, "", $2); print $2 }' || true)
+if [ -n "$server_version" ]; then
+    program_version=$("$VECTIS_BIN_DEST" version | awk 'NR == 1 { print $2 }')
+    echo "  Vectis $server_version is already installed on this server. It was not changed."
+    echo ""
+    if [ "$server_version" = "$program_version" ]; then
+        echo "  This is the version you downloaded: there is nothing more to do."
+        echo ""
+        echo "    sudo vectis status          # see how the server is doing"
+        echo "    sudo vectis install         # only if the installation did not finish"
+    else
+        echo "  The vectis command is $program_version now. To update the server too:"
+        echo ""
+        echo "    sudo vectis update plan     # see what would change"
+        echo "    sudo vectis update apply    # update; it can be undone"
+    fi
+    echo ""
+    echo "  Dashboard: https://$current_hostname/admin"
+    echo ""
+    exit 0
+fi
+
 echo "  The binary is in place but nothing is running yet. Next steps:"
 echo ""
-current_hostname=$(config_hostname_value)
 if [ "$current_hostname" = "mail.example.com" ] || [ -z "$current_hostname" ]; then
     # Only reached without a terminal (cloud-init, CI) and no usable PTR.
     echo "    1. Set the mail hostname and admin email: re-run this installer in a"

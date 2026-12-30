@@ -84,41 +84,29 @@ Performs full installation on a fresh host.
 
 | Property | Value |
 |----------|-------|
-| **Input** | Interactive prompts: hostname, admin email, initial domain. Or `--config path/to/config.yaml --secrets path/to/secrets.yaml` for unattended install |
-| **Output** | Progress per step; final: admin URL + initial admin credentials |
-| **Side effects** | Installs Docker, generates configs, pulls images, starts containers, runs migrations |
-| **Exit code 0** | Install complete, all health checks pass |
-| **Exit code 1** | Install failed (error message includes cleanup instructions) |
+| **Input** | `config.yaml` and `secrets.yaml` from `--config-dir` (default `/etc/vectis`). No prompts: `install.sh` creates both files and asks for the hostname and admin email |
+| **Output** | Progress per step (Docker's output only if a step fails, or with `--verbose`); final: state of the services, admin URL and initial admin credentials, DNS records |
+| **Side effects** | Generates configs, pulls images, runs migrations, creates the admin account, starts containers, sets up Fail2ban |
+| **Exit code 0** | Every service works, or is still starting: the message names those (ClamAV loads its signatures for minutes) |
+| **Exit code 1** | A step failed, Docker couldn't start all services, or a service doesn't work 90 s after the last step; the message names it. The generated admin password is shown in any case, because no later run can show it. After the cause is fixed, the same command again goes on |
 
-**Example output:**
+**Example output (end):**
 
 ```
-Installing Vectis...
-
-[1/8] Installing Docker Engine + Compose... done
-[2/8] Configuring Docker (log rotation, IPv6)... done
-[3/8] Generating config.yaml... done
-[4/8] Generating secrets.yaml... done
-[5/8] Generating initial docker-compose.yml... done
-[6/8] Pulling container images... done (4m 12s)
-[7/8] Starting services... done
-[8/8] Running health checks... all services healthy
+[13/13] Waiting for DNS to come up so TLS can issue... DNS resolved — triggered cert issuance
+  verifying Let's Encrypt issuance (up to 90s)... issued by R12
+Checking the services (up to 90s)...
 
 ═══════════════════════════════════════════
   Vectis is ready!
 
-  Admin URL:   https://mail.example.com/admin
-  Admin email: admin@example.com
-  Password:    Kj7#mP9$xR2q
-
-  IMPORTANT: Change this password immediately.
-  
-  Next steps:
-  1. Log in to the admin panel
-  2. Add your DNS records (shown in Deliverability section)
-  3. Create your first mailbox
-═══════════════════════════════════════════
+  Admin URL:      https://mail.example.com/admin
+  Admin email:    admin@example.com
+  Admin password: (shown once)
+  ...
 ```
+
+**On a server that is already installed.** The same version again is safe: domains, their signatures and allow/block lists, the image digest pins and the admin account stay, and a service whose files changed loads them. If the database can't be read, the spam filter's files stay as they are and the output says so. Another version is refused before anything is written, because only `vectis update apply` takes a snapshot first. `install.sh` does the same: on such a server it replaces the `vectis` command only and names the update commands.
 
 **Your own certificate (`tls.provider: custom`).** Install stops before it changes anything if the certificate can't be used (see `config validate`). Otherwise it waits up to 60 s until web presents it, instead of waiting for DNS and Let's Encrypt.
 
@@ -272,7 +260,7 @@ Run 'vectis config apply' to apply these changes.
 |----------|-------|
 | **Input** | Reads config.yaml, secrets.yaml, DB state |
 | **Output** | Changes applied; per-service actions taken |
-| **Side effects** | Regenerates config files; triggers reloads/restarts as needed; recreates containers whose compose block changed and removes services dropped from the compose, through the orchestrator (D.9a), backing up the previous compose first |
+| **Side effects** | Writes the config files whose content changed, and only those (`files_written` in `--json` counts them); triggers reloads/restarts as needed; recreates containers whose compose block changed and removes services dropped from the compose, through the orchestrator (D.9a), backing up the previous compose first |
 | **Exit code 0** | All changes applied successfully |
 | **Exit code 1** | Partial failure (some reloads or recreates failed, or the orchestrator was unreachable; details in output; a re-run retries pending recreates) |
 | **Exit code 2** | Config validation failed, or the CLI renders different image tags than the running stack; no changes made |
