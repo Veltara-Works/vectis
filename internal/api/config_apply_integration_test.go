@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -144,4 +145,94 @@ func TestConfigApply(t *testing.T) {
 	if content, err := os.ReadFile(filepath.Join(gen, list)); err != nil || !strings.Contains(string(content), "partner.example") {
 		t.Errorf("%s: %q, %v; want the entry to be still there", list, content, err)
 	}
+}
+
+// `vectis config apply` doesn't restart the api. What the api writes afterwards must follow
+// config.yaml as it is now, not as it was when the api started.
+func TestConfigApplyUsesTheCurrentSettings(t *testing.T) {
+	env := setupTestEnv(t)
+	domainID := createDomainForTest(t, env, "current")
+	orch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":{"results":[{"service":"rspamd","action":"reload","success":true}]}}`)
+	}))
+	defer orch.Close()
+
+	gen, dir := t.TempDir(), t.TempDir()
+	example := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join("..", "..", name+".example"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings := func(spam, greylist string) string {
+		s := regexp.MustCompile(`(?m)^(  spam_threshold:).*`).ReplaceAllString(example("config.yaml"), "$1 "+spam)
+		return regexp.MustCompile(`(?m)^(  greylist_enabled:).*`).ReplaceAllString(s, "$1 "+greylist)
+	}
+	write("secrets.yaml", example("secrets.yaml"))
+	write("config.yaml", settings("6.1", "false"))
+	cfg, secrets, err := config.LoadAll(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.handler = api.New(env.pool, env.vk, api.Config{
+		SessionTTL: 24, CookieSecret: "test-secret-32-chars-minimum-1234", Hostname: "mail.example.com",
+		DKIMBasePath: t.TempDir(), GenDir: gen, ConfigDir: dir, OrchestratorURL: orch.URL, OrchestratorToken: "test",
+		VectisCfg: cfg, VectisSecrets: secrets,
+	}, slog.New(slog.DiscardHandler)).Handler()
+
+	has := func(file, want string) {
+		t.Helper()
+		if content, err := os.ReadFile(filepath.Join(gen, "rspamd", file)); err != nil || !strings.Contains(string(content), want) {
+			t.Errorf("%s: %v; want %q in it:\n%s", file, err, want, content)
+		}
+	}
+	apply := func(want int) string {
+		t.Helper()
+		resp := env.doRequest(t, "POST", "/api/v1/config/apply", "")
+		body := fmt.Sprint(parseBody(t, resp))
+		if resp.StatusCode != want {
+			t.Fatalf("config/apply: %d %s, want %d", resp.StatusCode, body, want)
+		}
+		return body
+	}
+	apply(200)
+	has("actions.conf", "6.1")
+
+	write("config.yaml", settings("7.2", "true"))
+	apply(200)
+	has("actions.conf", "7.2")
+
+	// The file with the settings per domain follows it as well when a domain changes.
+	mock := activateLicenseWithFeatures(t, env, "basic_mail", "advanced_spam")
+	defer mock.Close()
+	defer deactivateLicense(t, env)
+	if resp := env.doRequest(t, "PATCH", "/api/v1/domains/"+domainID, `{"greylist_enabled": false}`); resp.StatusCode != 200 {
+		t.Fatalf("domain: %d", resp.StatusCode)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		content, _ := os.ReadFile(filepath.Join(gen, "rspamd", "settings.conf"))
+		if strings.Contains(string(content), "current") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("settings.conf doesn't turn greylisting off for the domain:\n%s", content)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// An edit that isn't finished: the button says so and changes nothing.
+	write("config.yaml", "hostname: [")
+	if body := apply(422); !strings.Contains(body, "vectis config validate") {
+		t.Errorf("answer %s; want the command that shows the error", body)
+	}
+	has("actions.conf", "7.2")
 }

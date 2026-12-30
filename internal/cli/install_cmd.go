@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -20,6 +21,7 @@ import (
 	"github.com/Veltara-Works/vectis/internal/dkim"
 	"github.com/Veltara-Works/vectis/internal/engine"
 	vectistls "github.com/Veltara-Works/vectis/internal/tls"
+	"github.com/Veltara-Works/vectis/internal/version"
 	"github.com/spf13/cobra"
 )
 
@@ -47,13 +49,15 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	run := func(c *exec.Cmd) error { return runStep(c, verbose, cmd.ErrOrStderr()) }
 
 	step := 0
-	totalSteps := 12
+	totalSteps := 13
 	printStep := func(msg string) {
 		step++
 		fmt.Fprintf(cmd.OutOrStdout(), "[%d/%d] %s...", step, totalSteps, msg)
 	}
 	done := func() { fmt.Fprintln(cmd.OutOrStdout(), " done") }
+	var res *orchReservation
 	fail := func(format string, a ...any) {
+		res.release()
 		fmt.Fprintln(cmd.OutOrStdout())
 		fmt.Fprintf(cmd.ErrOrStderr(), "\nError: "+format+"\n", a...)
 		os.Exit(1)
@@ -146,10 +150,52 @@ func runInstall(cmd *cobra.Command, args []string) error {
 		fail("creating output directory: %s", err)
 	}
 
-	data := engine.NewTemplateData(cfg, secrets, nil) // no domains yet on fresh install
+	const composeDst = "/etc/vectis/docker-compose.yml"
+	liveDir := filepath.Dir(composeDst)
+	if err := os.MkdirAll(liveDir, 0755); err != nil {
+		fail("creating %s: %s", liveDir, err)
+	}
+	live, err := os.ReadFile(composeDst)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		fail("reading %s: %s", composeDst, err)
+	}
+	reinstall := orchestratorEverStarted()
+	if problem := otherVersionProblem(live, version.Version, reinstall); problem != "" {
+		fail("%s", problem)
+	}
+	// On a server that runs, no update, config apply or restore may work on the same files.
+	unlock, err := lockConfigApply(liveDir)
+	if err != nil {
+		fail("%s", err)
+	}
+	defer unlock()
+	if reinstall {
+		waiting := func() {
+			fmt.Fprint(cmd.OutOrStdout(), " waiting for the orchestrator to answer (up to 3 minutes)...")
+		}
+		if res, err = reserveStarting(3*time.Minute, 2*time.Second, waiting,
+			func() (*orchReservation, error) { return reserveOrchestrator(cmd) },
+			func() bool {
+				state, err := dockerInspect("vectis-orchestrator", "{{.State.Status}}")
+				return err == nil && state == "running"
+			}); err != nil {
+			fail("%s", err)
+		}
+	}
+
+	data := engine.NewTemplateData(cfg, secrets, nil)
 	files, err := engine.Generate(data)
 	if err != nil {
 		fail("generating configs: %s", err)
+	}
+	if _, err := carryLiveImagePins(liveDir, files); err != nil {
+		fail("%s", err)
+	}
+	// The spam filter's files need the domains, see "Writing the spam filter's files".
+	_, files = splitFilterFiles(files)
+	diffs, err := engine.DiffFiles(genDir, files)
+	if err != nil {
+		fail("comparing configs: %s", err)
 	}
 	if err := engine.WriteFiles(genDir, files); err != nil {
 		fail("writing configs: %s", err)
@@ -198,10 +244,6 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	// which the orchestrator never looked at — see deferred-items.md §9.)
 	printStep("Writing docker-compose.yml")
 	composeSrc := filepath.Join(genDir, "docker-compose.yml")
-	composeDst := "/etc/vectis/docker-compose.yml"
-	if err := os.MkdirAll(filepath.Dir(composeDst), 0755); err != nil {
-		fail("creating %s: %s", filepath.Dir(composeDst), err)
-	}
 	composeContent, err := os.ReadFile(composeSrc)
 	if err != nil {
 		fail("reading generated compose file %s: %s", composeSrc, err)
@@ -257,7 +299,24 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	}
 	done()
 
-	// Step 9: Seed the initial admin account via the same one-shot path.
+	// Step 9: The spam filter's files. A second install on a server that has domains
+	// must keep their signatures and lists.
+	printStep("Writing the spam filter's files")
+	filter, readErr := installFilterFiles(genDir, cfg, secrets, func() (domainData, error) { return readInstalledDomains(secrets) })
+	if readErr != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "\nWarning: %s\nExisting files were left as they are. Once Vectis runs: sudo vectis config apply\n", readErr)
+	}
+	filterDiffs, err := engine.DiffFiles(genDir, filter)
+	if err != nil {
+		fail("comparing configs: %s", err)
+	}
+	if err := engine.WriteFiles(genDir, filter); err != nil {
+		fail("writing configs: %s", err)
+	}
+	diffs = append(diffs, filterDiffs...)
+	done()
+
+	// Step 10: Seed the initial admin account via the same one-shot path.
 	// `vectis admin init` is idempotent: no-op if the admin already exists,
 	// otherwise creates it (and prints a generated password when the secrets
 	// file still carries the placeholder). We capture the output, parse the
@@ -281,18 +340,37 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	generatedAdminPassword := parseAdminPassword(adminOut.String())
 	done()
 
-	// Step 10: Bring up the rest of the stack. Postgres is already healthy;
+	// Step 11: Bring up the rest of the stack. Postgres is already healthy;
 	// `up -d` against the same compose file is a no-op for it and starts
 	// everything else.
 	printStep("Starting remaining services")
+	before, _ := composeStates(composeDst)() // none yet on a new server
+	res.release()                            // `up` may recreate the orchestrator
 	if err := run(exec.Command("docker", "compose", "-f", composeDst, "up", "-d")); err != nil {
+		fmt.Fprintln(cmd.OutOrStdout(), " failed")
+		fmt.Fprintf(cmd.ErrOrStderr(), "\nError: failed to start services: %s\n", err)
 		fmt.Fprintln(cmd.OutOrStdout())
-		fmt.Fprintf(cmd.ErrOrStderr(), "\nWarning: failed to start services: %s\n", err)
-		fmt.Fprintln(cmd.ErrOrStderr(), "You can start manually: docker compose -f "+composeDst+" up -d")
+		fmt.Fprintln(cmd.OutOrStdout(), "═══════════════════════════════════════════")
+		fmt.Fprintln(cmd.OutOrStdout(), red("  Vectis is NOT ready: Docker couldn't start all services."))
+		fmt.Fprintln(cmd.OutOrStdout())
+		fmt.Fprintln(cmd.OutOrStdout(), "  The reason is in the message above. `sudo vectis preflight` finds the")
+		fmt.Fprintln(cmd.OutOrStdout(), "  usual ones, such as another web server on port 80. Fix it, then run")
+		fmt.Fprintln(cmd.OutOrStdout(), "  `sudo vectis install` again: it goes on from here.")
+		fmt.Fprintln(cmd.OutOrStdout())
+		printAdminAccess(cmd, cfg.Hostname, secrets.API.AdminEmail, generatedAdminPassword)
+		fmt.Fprintln(cmd.OutOrStdout(), "═══════════════════════════════════════════")
+		os.Exit(1)
+	}
+	// Services that ran before haven't loaded the files that changed.
+	for _, r := range engine.ExecuteActions(onlyRunning(engine.DetermineActions(modifiedOnly(diffs)), before)) {
+		if !r.Success {
+			fmt.Fprintf(cmd.ErrOrStderr(), "\nWarning: %s did not load its new settings: %s\nTo retry: sudo docker restart vectis-%s\n",
+				r.Service, strings.TrimSpace(r.Error), r.Service)
+		}
 	}
 	done()
 
-	// Step 11: Fail2ban. After the stack is up: the mail jail reads the log
+	// Step 12: Fail2ban. After the stack is up: the mail jail reads the log
 	// Postfix creates and bans in a firewall chain Docker creates.
 	printStep("Configuring Fail2ban")
 	if err := configureFail2ban(run, 30*time.Second); err != nil {
@@ -300,7 +378,7 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	}
 	done()
 
-	// Step 12: the certificate. Your own only has to be copied and loaded.
+	// Step 13: the certificate. Your own only has to be copied and loaded.
 	ownCert := cfg.TLS.Provider == "custom"
 	var servedCert *vectistls.ServedCert
 	if ownCert {
@@ -354,39 +432,37 @@ func runInstall(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), " DNS not live yet (see banner for retry command)")
 	}
 
-	// Print success banner. The host-level DNS records are shown here so a
-	// first-time user can get the admin UI reachable without hunting through
-	// docs. Per-mail-domain records (MX / SPF / DKIM / DMARC) are emitted by
-	// `vectis domain add` because they don't exist yet on a fresh install.
+	// Docker has started the containers; that doesn't mean that they work.
+	fmt.Fprint(cmd.OutOrStdout(), "Checking the services (up to 90s)...")
+	starting, broken, stateErr := waitForServices(90*time.Second, 2*time.Second, composeStates(composeDst))
+	fmt.Fprintln(cmd.OutOrStdout())
+	ready := stateErr == nil && len(broken) == 0
+
+	// The host-level DNS records are shown here so a first-time user can get the
+	// admin UI reachable without hunting through docs. Per-mail-domain records
+	// (MX / SPF / DKIM / DMARC) are emitted by `vectis domain add` because they
+	// don't exist yet on a fresh install.
 	fmt.Fprintln(cmd.OutOrStdout())
 	fmt.Fprintln(cmd.OutOrStdout(), "═══════════════════════════════════════════")
-	fmt.Fprintln(cmd.OutOrStdout(), "  Vectis is ready!")
-	fmt.Fprintln(cmd.OutOrStdout())
-	// Admin URL / email / password printed green-bold so they stand out
-	// in a dense terminal scrollback. The password line especially — it
-	// is unrecoverable, and a user skimming the banner who misses it
-	// ends up locked out. Gated on isStdoutTTY() so `vectis install >
-	// install.log` doesn't end up full of ANSI escape codes.
-	fmt.Fprintf(cmd.OutOrStdout(), "  Admin URL:      %s\n", green(fmt.Sprintf("https://%s/admin", cfg.Hostname)))
-	fmt.Fprintf(cmd.OutOrStdout(), "  Admin email:    %s\n", green(secrets.API.AdminEmail))
-	if generatedAdminPassword != "" {
-		fmt.Fprintf(cmd.OutOrStdout(), "  Admin password: %s\n", green(generatedAdminPassword))
-		fmt.Fprintln(cmd.OutOrStdout())
-		fmt.Fprintln(cmd.OutOrStdout(), red("  !! SAVE THE PASSWORD ABOVE !!"))
-		fmt.Fprintln(cmd.OutOrStdout(), "     It is shown only here — not written to disk, and not recoverable.")
-		fmt.Fprintln(cmd.OutOrStdout(), "     Change it immediately after your first login.")
-	} else {
-		fmt.Fprintln(cmd.OutOrStdout(), "  Admin password: (admin already existed — this install left it unchanged)")
-		fmt.Fprintln(cmd.OutOrStdout())
-		fmt.Fprintln(cmd.OutOrStdout(), "  If you have lost it, generate a new one with:")
-		fmt.Fprintln(cmd.OutOrStdout(), "    docker run --rm \\")
-		fmt.Fprintln(cmd.OutOrStdout(), "      --network vectis_vectis-data \\")
-		fmt.Fprintln(cmd.OutOrStdout(), "      -v /etc/vectis:/etc/vectis:ro \\")
-		fmt.Fprintln(cmd.OutOrStdout(), "      --entrypoint vectis \\")
-		fmt.Fprintln(cmd.OutOrStdout(), "      ghcr.io/veltara-works/vectis-api:latest \\")
-		fmt.Fprintln(cmd.OutOrStdout(), "      admin reset-password <email>")
+	switch {
+	case stateErr != nil:
+		fmt.Fprintln(cmd.OutOrStdout(), red("  Vectis was started, but its state is unknown: "+stateErr.Error()))
+		fmt.Fprintln(cmd.OutOrStdout(), "  To look: sudo docker compose -f "+composeDst+" ps -a")
+	case !ready:
+		fmt.Fprintln(cmd.OutOrStdout(), red("  Vectis is NOT ready. Not working: "+strings.Join(broken, ", ")))
+		if name, state, _ := strings.Cut(broken[0], " "); state == "(missing)" {
+			fmt.Fprintf(cmd.OutOrStdout(), "  %s has no container. To create it: sudo vectis install\n", name)
+		} else {
+			fmt.Fprintf(cmd.OutOrStdout(), "  To see why: sudo docker logs --tail 50 vectis-%s\n", name)
+		}
+	case len(starting) > 0:
+		fmt.Fprintln(cmd.OutOrStdout(), "  Vectis is running. Still starting: "+strings.Join(starting, ", "))
+		fmt.Fprintln(cmd.OutOrStdout(), "  To look again: sudo docker compose -f "+composeDst+" ps")
+	default:
+		fmt.Fprintln(cmd.OutOrStdout(), "  Vectis is ready!")
 	}
 	fmt.Fprintln(cmd.OutOrStdout())
+	printAdminAccess(cmd, cfg.Hostname, secrets.API.AdminEmail, generatedAdminPassword)
 
 	printHostnameDNS(cmd, cfg.Hostname)
 
@@ -432,7 +508,35 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "═══════════════════════════════════════════")
 
+	if !ready {
+		os.Exit(1)
+	}
 	return nil
+}
+
+// printAdminAccess shows how to sign in to the dashboard. The generated password goes
+// green-bold on a terminal: it is shown only once, and whoever misses it is locked out.
+func printAdminAccess(cmd *cobra.Command, hostname, email, generatedPassword string) {
+	fmt.Fprintf(cmd.OutOrStdout(), "  Admin URL:      %s\n", green(fmt.Sprintf("https://%s/admin", hostname)))
+	fmt.Fprintf(cmd.OutOrStdout(), "  Admin email:    %s\n", green(email))
+	if generatedPassword != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "  Admin password: %s\n", green(generatedPassword))
+		fmt.Fprintln(cmd.OutOrStdout())
+		fmt.Fprintln(cmd.OutOrStdout(), red("  !! SAVE THE PASSWORD ABOVE !!"))
+		fmt.Fprintln(cmd.OutOrStdout(), "     It is shown only here — not written to disk, and not recoverable.")
+		fmt.Fprintln(cmd.OutOrStdout(), "     Change it immediately after your first login.")
+	} else {
+		fmt.Fprintln(cmd.OutOrStdout(), "  Admin password: (admin already existed — this install left it unchanged)")
+		fmt.Fprintln(cmd.OutOrStdout())
+		fmt.Fprintln(cmd.OutOrStdout(), "  If you have lost it, generate a new one with:")
+		fmt.Fprintln(cmd.OutOrStdout(), "    docker run --rm \\")
+		fmt.Fprintln(cmd.OutOrStdout(), "      --network vectis_vectis-data \\")
+		fmt.Fprintln(cmd.OutOrStdout(), "      -v /etc/vectis:/etc/vectis:ro \\")
+		fmt.Fprintln(cmd.OutOrStdout(), "      --entrypoint vectis \\")
+		fmt.Fprintln(cmd.OutOrStdout(), "      ghcr.io/veltara-works/vectis-api:latest \\")
+		fmt.Fprintln(cmd.OutOrStdout(), "      admin reset-password <email>")
+	}
+	fmt.Fprintln(cmd.OutOrStdout())
 }
 
 // printHostnameDNS emits the records a first-time installer needs at the

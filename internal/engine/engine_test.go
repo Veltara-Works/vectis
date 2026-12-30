@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -1405,6 +1406,46 @@ func TestClamAVProfileRenders(t *testing.T) {
 	}
 }
 
+// A program that watches a file must not see it empty when nothing changes.
+func TestWriteFilesLeavesUnchangedFilesAlone(t *testing.T) {
+	dir := t.TempDir()
+	files, err := Generate(testData())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFiles(dir, files); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	for _, f := range files {
+		if err := os.Chtimes(filepath.Join(dir, f.RelPath), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changed := files[0]
+	if err := os.WriteFile(filepath.Join(dir, changed.RelPath), []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, changed.RelPath), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFiles(dir, files); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		info, err := os.Stat(filepath.Join(dir, f.RelPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if written := info.ModTime().After(old.Add(time.Minute)); written != (f.RelPath == changed.RelPath) {
+			t.Errorf("%s: written %v; want only %s written", f.RelPath, written, changed.RelPath)
+		}
+	}
+	if diffs, err := DiffFiles(dir, files); err != nil || len(diffs) != 0 {
+		t.Errorf("after writing: %v, %v; want no differences", diffs, err)
+	}
+}
+
 func TestWriteAndDiff(t *testing.T) {
 	dir := t.TempDir()
 	data := testData()
@@ -2667,6 +2708,24 @@ func TestStripHeadersMapEmptyWithoutLists(t *testing.T) {
 	for _, l := range strings.Split(m, "\n") {
 		if l != "" && !strings.HasPrefix(l, "#") {
 			t.Errorf("unexpected entry with no lists: %q", l)
+		}
+	}
+}
+
+// A changed file that the running service has to load must be in the reload matrix.
+func TestEverySpamFilterFileIsLoaded(t *testing.T) {
+	files, err := Generate(testData())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if !strings.HasPrefix(f.RelPath, "rspamd/") || strings.HasPrefix(f.RelPath, "rspamd/maps/") { // Rspamd watches its maps
+			continue
+		}
+		for _, a := range DetermineActions([]FileDiff{{RelPath: f.RelPath, Status: "modified"}}) {
+			if a.Service == "rspamd" && a.Action == "none" {
+				t.Errorf("a change of %s isn't loaded", f.RelPath)
+			}
 		}
 	}
 }

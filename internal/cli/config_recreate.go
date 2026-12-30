@@ -201,7 +201,7 @@ func reserveOrchestrator(cmd *cobra.Command) (*orchReservation, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("the orchestrator can't take a config apply now: %w", err)
+		return nil, fmt.Errorf("the orchestrator can't take a configuration change now: %w", err)
 	}
 	return &orchReservation{client: client, id: id}, nil
 }
@@ -351,7 +351,7 @@ func lockConfigApply(configDir string) (func(), error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("another `vectis config apply` or `vectis backup restore` is running")
+			return nil, fmt.Errorf("another `vectis install`, `vectis config apply` or `vectis backup restore` is running")
 		}
 		return nil, fmt.Errorf("lock: %w", err)
 	}

@@ -146,7 +146,7 @@ func TestLockConfigApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lockConfigApply(dir); err == nil || !strings.Contains(err.Error(), "another `vectis config apply` or `vectis backup restore` is running") {
+	if _, err := lockConfigApply(dir); err == nil || !strings.Contains(err.Error(), "another `vectis install`, `vectis config apply` or `vectis backup restore` is running") {
 		t.Fatalf("second lock: err = %v", err)
 	}
 	unlock()

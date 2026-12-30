@@ -354,7 +354,7 @@ Behaviour at the gate:
 | GET | /api/v1/config | Get current config (secrets redacted) | super |
 | GET | /api/v1/config/diff | What `config/apply` would change | super |
 | POST | /api/v1/config/validate | Validate config without applying | super |
-| POST | /api/v1/config/apply | Bring the spam filter's files in line with the domains and their lists, and have Rspamd load them. `success` is false, with the reason in `results`, if it couldn't. No other files: the api container doesn't have them; they come from config.yaml through `vectis config apply` | super |
+| POST | /api/v1/config/apply | Bring the spam filter's files in line with `config.yaml` as it is now, the domains and their lists, and have Rspamd load them. 422 `CONFIG_INVALID`, and nothing changed, if `config.yaml` or `secrets.yaml` can't be used. `success` is false, with the reason in `results`, if it couldn't. No other files: the api container doesn't have them; they come from config.yaml through `vectis config apply` | super |
 
 ---
 
