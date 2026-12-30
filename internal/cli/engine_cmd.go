@@ -10,7 +10,6 @@ import (
 	"github.com/Veltara-Works/vectis/internal/database"
 	"github.com/Veltara-Works/vectis/internal/engine"
 	"github.com/Veltara-Works/vectis/internal/logging"
-	"github.com/Veltara-Works/vectis/internal/repository"
 	"github.com/spf13/cobra"
 )
 
@@ -57,7 +56,7 @@ func loadTemplateData(cmd *cobra.Command) (*engine.TemplateData, error) {
 		os.Exit(1)
 	}
 
-	// Connect to Postgres to fetch domains for DKIM config.
+	// Connect to Postgres for the domains and their spam lists.
 	// --db-host overrides the secrets host for the connection (useful when
 	// generating from the host but templates target Docker service names).
 	logger := logging.NewLogger("warn")
@@ -79,26 +78,12 @@ func loadTemplateData(cmd *cobra.Command) (*engine.TemplateData, error) {
 	}
 	defer pool.Close()
 
-	domainRepo := repository.NewDomainRepo(pool)
-	domains, err := domainRepo.List(ctx, nil)
+	domains, err := readDomainData(ctx, pool)
 	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Error: failed to fetch domains: %s\n", err)
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
 		os.Exit(1)
 	}
-
-	data := engine.NewTemplateData(cfg, secrets, domains)
-	// Per-domain spam list entries (Pro: advanced_spam). Loaded best-effort —
-	// the table only exists post-migration 000016, so a "relation does not
-	// exist" failure during a pre-migration generate is logged and ignored,
-	// not fatal. The map files render empty; the rspamd Lua extension stays
-	// a no-op until entries are added.
-	spamRepo := repository.NewSpamListRepo(pool)
-	if entries, err := spamRepo.ListAll(ctx); err == nil {
-		data.SpamListEntries = engine.SpamListInfosFrom(entries)
-	} else {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to load spam list entries (skipping advanced spam config): %s\n", err)
-	}
-	return data, nil
+	return domains.templateData(cfg, secrets), nil
 }
 
 func init() {

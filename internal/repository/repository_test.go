@@ -1798,6 +1798,29 @@ func TestDovecotAuthToken_RevokeByTarget(t *testing.T) {
 	}
 }
 
+// "No lists yet" and "the lists can't be read" are different: only the first may
+// lead to empty map files.
+func TestSpamList_ListAllErrors(t *testing.T) {
+	ctx := context.Background()
+	// An update can render before migration 000016 creates the table.
+	cfg := testPool.Config()
+	cfg.ConnConfig.RuntimeParams["search_path"] = "no_tables_here"
+	before, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer before.Close()
+	if all, err := repository.NewSpamListRepo(before).ListAll(ctx); err != nil || len(all) != 0 {
+		t.Errorf("without the table: %d entries, %v; want none and no error", len(all), err)
+	}
+
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := repository.NewSpamListRepo(testPool).ListAll(stopped); err == nil {
+		t.Error("a query that failed was reported as no entries")
+	}
+}
+
 // DMARC exceptions (#265) are spam-list entries of kind dmarc_exception that
 // must carry a network; the database enforces it.
 func TestSpamList_DMARCExceptions(t *testing.T) {

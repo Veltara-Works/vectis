@@ -134,15 +134,19 @@ func (r *SpamListRepo) ListByDomain(ctx context.Context, domainID string, kindFi
 }
 
 // ListAll returns every spam-list entry with the recipient domain name
-// joined in. Used by the rspamd config regenerator to render the four
-// per-recipient-domain allow/block map files in a single pass.
+// joined in, for the map files that Rspamd reads. An error must stop the
+// caller from writing those files: they would come out empty.
 func (r *SpamListRepo) ListAll(ctx context.Context) ([]SpamListJoined, error) {
 	q := `SELECT s.id, s.domain_id, d.name, s.kind, s.scope, s.pattern, s.network, s.created_at
 	        FROM domain_spam_lists s
 	        JOIN domains d ON d.id = s.domain_id
 	       ORDER BY d.name, s.kind, s.scope, s.pattern, s.network`
 	rows, err := r.db.Query(ctx, q)
-	if err != nil && isUndefinedColumn(err) {
+	switch {
+	case isPgError(err, "42P01"): // undefined_table
+		// There are no lists before migration 000016.
+		return nil, nil
+	case isPgError(err, "42703"): // undefined_column
 		// The network column arrives with migration 000026, which the new
 		// api applies at start-up. The orchestrator can render before that
 		// during an update; read the lists without it rather than failing
@@ -173,10 +177,10 @@ func (r *SpamListRepo) ListAll(ctx context.Context) ([]SpamListJoined, error) {
 	return out, rows.Err()
 }
 
-// isUndefinedColumn reports a Postgres undefined_column error (SQLSTATE 42703).
-func isUndefinedColumn(err error) bool {
+// isPgError reports whether err is the Postgres error with this SQLSTATE.
+func isPgError(err error, code string) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "42703"
+	return errors.As(err, &pgErr) && pgErr.Code == code
 }
 
 // SpamListJoined is a SpamListEntry annotated with the recipient domain
