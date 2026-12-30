@@ -1,7 +1,10 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/Veltara-Works/vectis/internal/config"
 	"github.com/Veltara-Works/vectis/internal/engine"
@@ -197,119 +200,107 @@ func (s *Server) handleValidateConfig(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleConfigDiff shows pending configuration changes.
-func (s *Server) handleConfigDiff(w http.ResponseWriter, r *http.Request) {
+// filterFiles renders the generated files that this container shares with the server:
+// those of the spam filter. They are the only ones that follow the domains and their
+// lists; all others come from config.yaml and are written by `vectis config apply`.
+func (s *Server) filterFiles(ctx context.Context) ([]engine.GeneratedFile, error) {
+	domains, err := s.domains.List(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := s.spamLists.ListAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	data := engine.NewTemplateData(s.cfg, s.secrets, domains)
+	data.SpamListEntries = engine.SpamListInfosFrom(entries)
+	files, err := engine.Generate(data)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(files, func(f engine.GeneratedFile) bool {
+		return !strings.HasPrefix(f.RelPath, "rspamd/")
+	}), nil
+}
+
+// changedFilterFiles returns the files of the spam filter that differ from the ones on
+// disk. If it can't, it has answered the request.
+func (s *Server) changedFilterFiles(w http.ResponseWriter, r *http.Request) (changed []engine.GeneratedFile, diffs []engine.FileDiff, ok bool) {
 	if s.cfg == nil || s.secrets == nil {
 		respondError(w, r, http.StatusServiceUnavailable, "CONFIG_UNAVAILABLE",
 			"Configuration not loaded on this server instance")
-		return
+		return nil, nil, false
 	}
-
-	// Query domains.
-	domains, err := s.domains.List(r.Context(), nil)
+	files, err := s.filterFiles(r.Context())
 	if err != nil {
-		s.logger.Error("config diff: list domains failed", "error", err)
-		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list domains")
-		return
-	}
-
-	// Generate expected configs.
-	data := engine.NewTemplateData(s.cfg, s.secrets, domains)
-	data.SpamListEntries = s.loadSpamListInfos(r.Context())
-	files, err := engine.Generate(data)
-	if err != nil {
-		s.logger.Error("config diff: generate failed", "error", err)
+		s.logger.Error("config: generate failed", "error", err)
 		respondError(w, r, http.StatusInternalServerError, "GENERATE_ERROR",
-			"Failed to generate config files")
-		return
+			"Failed to generate the spam filter's files, nothing was changed")
+		return nil, nil, false
 	}
-
-	// Compare against disk.
-	diffs, err := engine.DiffFiles(s.genDir, files)
+	diffs, err = engine.DiffFiles(s.genDir, files)
 	if err != nil {
-		s.logger.Error("config diff: diff failed", "error", err)
+		s.logger.Error("config: diff failed", "error", err)
 		respondError(w, r, http.StatusInternalServerError, "DIFF_ERROR",
 			"Failed to compare config files")
+		return nil, nil, false
+	}
+	for _, f := range files {
+		if slices.ContainsFunc(diffs, func(d engine.FileDiff) bool { return d.RelPath == f.RelPath }) {
+			changed = append(changed, f)
+		}
+	}
+	return changed, diffs, true
+}
+
+// handleConfigDiff shows what handleConfigApply would change.
+func (s *Server) handleConfigDiff(w http.ResponseWriter, r *http.Request) {
+	_, diffs, ok := s.changedFilterFiles(w, r)
+	if !ok {
 		return
 	}
-
-	actions := engine.DetermineActions(diffs)
-
 	respond(w, r, http.StatusOK, configDiffResponse{
 		HasChanges: len(diffs) > 0,
 		Files:      diffs,
-		Actions:    actions,
+		Actions:    engine.DetermineActions(diffs),
 	})
 }
 
-// handleConfigApply applies configuration changes and reloads/restarts services.
+// handleConfigApply brings the files of the spam filter up to date and has Rspamd load them.
 func (s *Server) handleConfigApply(w http.ResponseWriter, r *http.Request) {
-	if s.cfg == nil || s.secrets == nil {
-		respondError(w, r, http.StatusServiceUnavailable, "CONFIG_UNAVAILABLE",
-			"Configuration not loaded on this server instance")
+	changed, diffs, ok := s.changedFilterFiles(w, r)
+	if !ok {
 		return
 	}
-
-	// Query domains.
-	domains, err := s.domains.List(r.Context(), nil)
-	if err != nil {
-		s.logger.Error("config apply: list domains failed", "error", err)
-		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list domains")
-		return
-	}
-
-	// Generate expected configs.
-	data := engine.NewTemplateData(s.cfg, s.secrets, domains)
-	data.SpamListEntries = s.loadSpamListInfos(r.Context())
-	files, err := engine.Generate(data)
-	if err != nil {
-		s.logger.Error("config apply: generate failed", "error", err)
-		respondError(w, r, http.StatusInternalServerError, "GENERATE_ERROR",
-			"Failed to generate config files")
-		return
-	}
-
-	// Diff first.
-	diffs, err := engine.DiffFiles(s.genDir, files)
-	if err != nil {
-		s.logger.Error("config apply: diff failed", "error", err)
-		respondError(w, r, http.StatusInternalServerError, "DIFF_ERROR",
-			"Failed to compare config files")
-		return
-	}
-
-	// Write files.
-	if err := engine.WriteFiles(s.genDir, files); err != nil {
+	if err := engine.WriteFiles(s.genDir, changed); err != nil {
 		s.logger.Error("config apply: write failed", "error", err)
 		respondError(w, r, http.StatusInternalServerError, "WRITE_ERROR",
 			"Failed to write config files")
 		return
 	}
 
-	// Determine and execute service actions (via the orchestrator — the api
-	// container has no docker socket of its own).
+	// Rspamd loads the files even if none of them changed: it may have missed an earlier
+	// change. The orchestrator does it, this container has no docker socket.
 	actions := engine.DetermineActions(diffs)
-	results := s.reloadServices(r.Context(), actions)
-
-	allSuccess := true
-	for _, res := range results {
-		if !res.Success {
-			allSuccess = false
-			break
+	for i := range actions {
+		if a := &actions[i]; a.Service == "rspamd" && a.Action == "none" {
+			a.Action, a.Reason = "reload", "requested"
 		}
 	}
+	results := s.reloadServices(r.Context(), actions)
+	success := len(results) > 0 && !slices.ContainsFunc(results, func(res engine.ReloadResult) bool { return !res.Success })
 
 	// Audit log.
 	adminID := getAdminID(r.Context())
 	ip := clientIP(r)
 	s.audit.Log(r.Context(), &adminID, "config.apply", "config", nil,
-		map[string]any{"files_written": len(files), "diffs": len(diffs), "success": allSuccess}, &ip)
+		map[string]any{"files_written": len(changed), "diffs": len(diffs), "success": success}, &ip)
 
 	respond(w, r, http.StatusOK, configApplyResponse{
-		FilesWritten: len(files),
+		FilesWritten: len(changed),
 		Diffs:        diffs,
 		Actions:      actions,
 		Results:      results,
-		Success:      allSuccess,
+		Success:      success,
 	})
 }

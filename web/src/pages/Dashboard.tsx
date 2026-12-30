@@ -70,8 +70,15 @@ export default function DashboardPage() {
     setConfigMessage('')
     setError('')
     try {
-      const result = await api.applyConfig()
-      setConfigMessage(result.message || 'Configuration applied successfully')
+      const { success, diffs, results } = await api.applyConfig()
+      if (success) {
+        setConfigMessage(diffs?.length
+          ? 'The files were out of date. The spam filter has loaded the new ones.'
+          : 'The files were up to date. The spam filter has loaded them again.')
+      } else {
+        const reason = results?.find(r => !r.success)?.error
+        setError(`The files are up to date, but the spam filter could not load them${reason ? ` (${reason.trim()})` : ''}. Try again in a minute.`)
+      }
     } catch (err: unknown) {
       setError(extractError(err, 'Failed to apply configuration'))
     } finally {
@@ -162,7 +169,10 @@ export default function DashboardPage() {
 
       <div className="card">
         <h3 className="mb-1">Configuration</h3>
-        <p className="text-muted mb-1">Apply pending configuration changes to Postfix, Dovecot, and Rspamd.</p>
+        <p className="text-muted mb-1">
+          Brings the spam filter's files in line with your domains, their DKIM keys and their allow and block lists.
+          After a change in config.yaml, run <code>sudo vectis config apply</code> on the server instead.
+        </p>
         {configMessage && <div className="alert alert-success">{configMessage}</div>}
         <button className="btn" onClick={handleConfigApply} disabled={configApplying}>
           {configApplying ? 'Applying...' : 'Reload Config'}

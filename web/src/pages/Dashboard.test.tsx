@@ -177,19 +177,22 @@ describe('DashboardPage', () => {
     })
   })
 
-  it('applies config on button click', async () => {
+  it.each([
+    ['files that changed', { success: true, diffs: [{ path: 'rspamd/dkim_signing.conf', status: 'modified' }] }, 'alert-success', 'The files were out of date'],
+    ['files that did not change', { success: true, diffs: null }, 'alert-success', 'The files were up to date'],
+    ['a reload that fails', { success: false, diffs: null, results: [{ service: 'rspamd', success: false, error: 'container is restarting' }] },
+      'alert-error', '(container is restarting)'],
+  ])('reports what Reload Config did: %s', async (_, answer, kind, text) => {
     mockApi.health.mockResolvedValue({ status: 'healthy', services: {} })
     mockApi.listDomains.mockResolvedValue([])
-    mockApi.applyConfig.mockResolvedValue({ message: 'Configuration applied successfully' })
+    mockApi.applyConfig.mockResolvedValue(answer)
 
     renderWithRouter(<DashboardPage />)
-    const user = userEvent.setup()
+    await userEvent.setup().click(screen.getByText('Reload Config'))
 
-    await user.click(screen.getByText('Reload Config'))
-
-    await waitFor(() => {
-      expect(screen.getByText('Configuration applied successfully')).toBeInTheDocument()
-    })
+    const message = await screen.findByText(text, { exact: false })
+    expect(message).toHaveClass(kind)
+    expect(document.querySelectorAll('.alert-success, .alert-error')).toHaveLength(1)
   })
 
   it('shows setup checklist when no domains exist', async () => {

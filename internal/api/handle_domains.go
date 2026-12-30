@@ -609,20 +609,6 @@ func (s *Server) regenerateRspamdDKIMConfig() {
 	s.reloadRspamd(ctx, "DKIM config updated", "DKIM config update")
 }
 
-// loadSpamListInfos returns every per-domain allow/block entry mapped into
-// the engine.SpamListInfo shape. Errors are logged and treated as empty —
-// pre-migration installs (no domain_spam_lists table) and Free-tier installs
-// with no entries both produce the same empty-list outcome, which is the
-// correct rspamd config (no-op prefilter, empty maps).
-func (s *Server) loadSpamListInfos(ctx context.Context) []engine.SpamListInfo {
-	entries, err := s.spamLists.ListAll(ctx)
-	if err != nil {
-		s.logger.Warn("failed to load spam list entries (advanced spam config will be empty)", "error", err)
-		return nil
-	}
-	return engine.SpamListInfosFrom(entries)
-}
-
 // regenerateRspamdSpamConfig rewrites the four per-recipient-domain
 // allow/block map files, the Lua extension, and the per-domain
 // settings.conf, then reloads Rspamd. Called from the spam-list CRUD
@@ -634,22 +620,7 @@ func (s *Server) loadSpamListInfos(ctx context.Context) []engine.SpamListInfo {
 // mounts in docker-compose are always valid.
 func (s *Server) regenerateRspamdSpamConfig() {
 	ctx := context.Background()
-	domains, err := s.domains.List(ctx, nil)
-	if err != nil {
-		s.logger.Warn("failed to list domains for spam config regeneration", "error", err)
-		return
-	}
-
-	entries, err := s.spamLists.ListAll(ctx)
-	if err != nil {
-		s.logger.Warn("failed to list spam list entries for regeneration", "error", err)
-		return
-	}
-
-	data := engine.NewTemplateData(s.cfg, s.secrets, domains)
-	data.SpamListEntries = engine.SpamListInfosFrom(entries)
-
-	files, err := engine.Generate(data)
+	files, err := s.filterFiles(ctx)
 	if err != nil {
 		s.logger.Warn("failed to generate spam config", "error", err)
 		return
