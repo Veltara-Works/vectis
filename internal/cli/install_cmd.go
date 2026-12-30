@@ -170,7 +170,15 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	}
 	defer unlock()
 	if reinstall {
-		if res, err = reserveOrchestrator(cmd); err != nil {
+		waiting := func() {
+			fmt.Fprint(cmd.OutOrStdout(), " waiting for the orchestrator to answer (up to 3 minutes)...")
+		}
+		if res, err = reserveStarting(3*time.Minute, 2*time.Second, waiting,
+			func() (*orchReservation, error) { return reserveOrchestrator(cmd) },
+			func() bool {
+				state, err := dockerInspect("vectis-orchestrator", "{{.State.Status}}")
+				return err == nil && state == "running"
+			}); err != nil {
 			fail("%s", err)
 		}
 	}
@@ -336,8 +344,8 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	// `up -d` against the same compose file is a no-op for it and starts
 	// everything else.
 	printStep("Starting remaining services")
-	res.release()                            // `up` may recreate the orchestrator
 	before, _ := composeStates(composeDst)() // none yet on a new server
+	res.release()                            // `up` may recreate the orchestrator
 	if err := run(exec.Command("docker", "compose", "-f", composeDst, "up", "-d")); err != nil {
 		fmt.Fprintln(cmd.OutOrStdout(), " failed")
 		fmt.Fprintf(cmd.ErrOrStderr(), "\nError: failed to start services: %s\n", err)
@@ -442,8 +450,11 @@ func runInstall(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), "  To look: sudo docker compose -f "+composeDst+" ps -a")
 	case !ready:
 		fmt.Fprintln(cmd.OutOrStdout(), red("  Vectis is NOT ready. Not working: "+strings.Join(broken, ", ")))
-		name, _, _ := strings.Cut(broken[0], " ")
-		fmt.Fprintf(cmd.OutOrStdout(), "  To see why: sudo docker logs --tail 50 vectis-%s\n", name)
+		if name, state, _ := strings.Cut(broken[0], " "); state == "(missing)" {
+			fmt.Fprintf(cmd.OutOrStdout(), "  %s has no container. To create it: sudo vectis install\n", name)
+		} else {
+			fmt.Fprintf(cmd.OutOrStdout(), "  To see why: sudo docker logs --tail 50 vectis-%s\n", name)
+		}
 	case len(starting) > 0:
 		fmt.Fprintln(cmd.OutOrStdout(), "  Vectis is running. Still starting: "+strings.Join(starting, ", "))
 		fmt.Fprintln(cmd.OutOrStdout(), "  To look again: sudo docker compose -f "+composeDst+" ps")

@@ -42,6 +42,23 @@ func orchestratorEverStarted() bool {
 	return err == nil && !strings.HasPrefix(started, "0001-")
 }
 
+// reserveStarting reserves the orchestrator, and waits for one that runs but doesn't
+// answer yet: at its start it may recreate containers, and two programs that do that at
+// the same time can lose one. An orchestrator that never answers doesn't stop a repair.
+func reserveStarting(timeout, pause time.Duration, waiting func(), reserve func() (*orchReservation, error), running func() bool) (*orchReservation, error) {
+	deadline := time.Now().Add(timeout)
+	for try := 0; ; try++ {
+		res, err := reserve()
+		if res != nil || err != nil || !running() || !time.Now().Before(deadline) {
+			return res, err
+		}
+		if try == 0 {
+			waiting()
+		}
+		time.Sleep(pause)
+	}
+}
+
 // splitFilterFiles separates the files of the spam filter, the only ones that follow
 // the domains and their lists, from all others.
 func splitFilterFiles(files []engine.GeneratedFile) (filter, rest []engine.GeneratedFile) {
@@ -162,14 +179,36 @@ func waitForServices(timeout, pause time.Duration, list func() ([]containerState
 	}
 }
 
+// addMissing adds the services of the compose file that have no container: Docker
+// doesn't list those at all.
+func addMissing(states []containerState, services string) []containerState {
+	for _, name := range strings.Fields(services) {
+		if !slices.ContainsFunc(states, func(c containerState) bool { return c.Service == name }) {
+			states = append(states, containerState{Service: name, State: "missing"})
+		}
+	}
+	return states
+}
+
 func composeStates(composePath string) func() ([]containerState, error) {
 	return func() ([]containerState, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		out, err := exec.CommandContext(ctx, "docker", "compose", "-f", composePath, "ps", "-a", "--format", "json").Output()
+		compose := func(args ...string) ([]byte, error) {
+			return exec.CommandContext(ctx, "docker", append([]string{"compose", "-f", composePath}, args...)...).Output()
+		}
+		out, err := compose("ps", "-a", "--format", "json")
+		var services []byte
+		if err == nil {
+			services, err = compose("config", "--services")
+		}
 		if err != nil {
 			return nil, fmt.Errorf("read the state of the services: %w", err)
 		}
-		return parseContainerStates(out)
+		states, err := parseContainerStates(out)
+		if err != nil {
+			return nil, err
+		}
+		return addMissing(states, string(services)), nil
 	}
 }

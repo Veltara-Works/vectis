@@ -88,7 +88,7 @@ Performs full installation on a fresh host.
 | **Output** | Progress per step (Docker's output only if a step fails, or with `--verbose`); final: state of the services, admin URL and initial admin credentials, DNS records |
 | **Side effects** | Generates configs, pulls images, runs migrations, creates the admin account, starts containers, sets up Fail2ban |
 | **Exit code 0** | Every service works, or is still starting: the message names those (ClamAV loads its signatures for minutes) |
-| **Exit code 1** | A step failed, Docker couldn't start all services, or a service doesn't work 90 s after the last step; the message names it. The generated admin password is shown in any case, because no later run can show it. After the cause is fixed, the same command again goes on |
+| **Exit code 1** | A step failed, Docker couldn't start all services, or a service doesn't work 90 s after the last step; the message names it. The generated admin password is shown in any case, because no later run can show it. A service without a container counts as `missing`. After the cause is fixed, the same command again goes on. It first waits up to 3 minutes for an orchestrator that is still starting, because that one may be recreating containers |
 
 **Example output (end):**
 

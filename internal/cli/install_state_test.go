@@ -79,6 +79,46 @@ func TestOnlyRunning(t *testing.T) {
 	}
 }
 
+func TestReserveStarting(t *testing.T) {
+	ready := &orchReservation{}
+	for _, c := range []struct {
+		name          string
+		answers       int // how many tries it takes until it answers
+		err           error
+		running       bool
+		timeout       time.Duration
+		want          *orchReservation
+		tries, atMost int
+	}{
+		{"answers", 1, nil, true, time.Minute, ready, 1, 1},
+		{"is starting", 3, nil, true, time.Minute, ready, 3, 3},
+		{"isn't running", 99, nil, false, time.Minute, nil, 1, 1},
+		{"never answers", 1 << 30, nil, true, 20 * time.Millisecond, nil, 2, 1 << 30},
+		{"is busy", 99, errors.New("update running"), true, time.Minute, nil, 1, 1},
+	} {
+		tries, told := 0, 0
+		got, err := reserveStarting(c.timeout, time.Millisecond, func() { told++ }, func() (*orchReservation, error) {
+			if tries++; tries >= c.answers {
+				return ready, nil
+			}
+			return nil, c.err
+		}, func() bool { return c.running })
+		if got != c.want || err != c.err || tries < c.tries || tries > c.atMost {
+			t.Errorf("%s: %v, %v after %d tries", c.name, got, err, tries)
+		}
+		if want := min(tries-1, 1); told != want {
+			t.Errorf("%s: told %d times that it waits, want %d", c.name, told, want)
+		}
+	}
+}
+
+func TestAddMissing(t *testing.T) {
+	states := addMissing([]containerState{{Service: "api", State: "running", Health: "healthy"}}, "api\nrspamd\n")
+	if _, broken := sortStates(states); len(states) != 2 || strings.Join(broken, " ") != "rspamd (missing)" {
+		t.Errorf("%v, broken %q; want rspamd to be missed", states, broken)
+	}
+}
+
 func TestWaitForServices(t *testing.T) {
 	list := func(outputs ...string) func() ([]containerState, error) {
 		return func() ([]containerState, error) {
