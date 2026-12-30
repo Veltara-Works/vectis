@@ -234,6 +234,12 @@ func TestBackupRestoreRoundTripDatabase(t *testing.T) {
 	mustExec(ctx, t, pool, `CREATE TABLE later_release (id int PRIMARY KEY REFERENCES dump_test)`)
 	mustExec(ctx, t, pool, `UPDATE schema_migrations SET version = version + 1`)
 	erase("00000000-0000-7000-8000-000000000002", "after@example.com")
+	// An address that was erased before the backup, given out again, and now erased again.
+	var first, second time.Time
+	if err := pool.QueryRow(ctx, `UPDATE erasure_tombstones e SET erased_at = now() FROM erasure_tombstones was
+		WHERE e.id = was.id AND e.subject_email = 'before@example.com' RETURNING was.erased_at, e.erased_at`).Scan(&first, &second); err != nil {
+		t.Fatal(err)
+	}
 	later := dump("later.sql")
 
 	content, err := os.ReadFile(filepath.Join(dir, "backup.sql"))
@@ -270,7 +276,12 @@ func TestBackupRestoreRoundTripDatabase(t *testing.T) {
 	if want := []string{"before@example.com", "after@example.com"}; !slices.Equal(erased, want) {
 		t.Errorf("erasures %v, want %v", erased, want)
 	}
+	var at time.Time
+	if err := pool.QueryRow(ctx, `SELECT erased_at FROM erasure_tombstones WHERE subject_email = 'before@example.com'`).Scan(&at); err != nil || !at.Equal(second) {
+		t.Errorf("erased twice: %v, %v; want the later date %v", at, err, second)
+	}
 	mustExec(ctx, t, pool, `DELETE FROM erasure_tombstones WHERE subject_email = 'after@example.com'`)
+	mustExec(ctx, t, pool, `UPDATE erasure_tombstones SET erased_at = $1`, first)
 	if got := dump("restored.sql"); got != atBackup {
 		t.Errorf("the restored database is another one:\n%s", firstDifference(atBackup, got))
 	}

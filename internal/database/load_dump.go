@@ -42,13 +42,15 @@ GRANT USAGE ON SCHEMA public TO PUBLIC;
 `
 
 // afterDump puts the erasures back that the dump doesn't have. The api repeats
-// every erasure on the list when it starts.
+// every erasure on the list when it starts, for what is from before its date. If an
+// address was given out again and then erased a second time, that is the later date.
 const afterDump = `
 DO $$ BEGIN
 	IF to_regclass('public.erasure_tombstones') IS NOT NULL THEN
 		INSERT INTO public.erasure_tombstones (id, subject_email, domain, local_part, erased_at, erased_by)
 		SELECT id, subject_email, domain, local_part, erased_at, erased_by FROM pg_temp.kept_erasures
-		ON CONFLICT DO NOTHING;
+		ON CONFLICT (subject_email) DO UPDATE SET erased_at = excluded.erased_at, erased_by = excluded.erased_by
+		WHERE erasure_tombstones.erased_at < excluded.erased_at;
 	END IF;
 END $$;
 COMMIT;

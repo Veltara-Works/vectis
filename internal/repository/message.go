@@ -306,13 +306,15 @@ func (r *MessageRepo) ListBySubject(ctx context.Context, mailboxID, email string
 // with the verbatim envelope address, so a message to John.Doe@corp.example must
 // still be erased when the DSAR names the canonical john.doe@corp.example, or
 // mixed-case mail survives an Art.17 erasure. LOWER() on both sides also matches
-// already-stored mixed-case rows, so no data migration is required.
-func (r *MessageRepo) DeleteBySubject(ctx context.Context, mailboxID, email string) (int64, error) {
+// already-stored mixed-case rows, so no data migration is required. Rows from
+// after upTo stay.
+func (r *MessageRepo) DeleteBySubject(ctx context.Context, mailboxID, email string, upTo time.Time) (int64, error) {
 	tag, err := r.db.Exec(ctx,
-		`DELETE FROM messages WHERE ($1 <> '' AND mailbox_id = $1::uuid)
-		    OR LOWER(sender) = LOWER($2)
-		    OR EXISTS (SELECT 1 FROM unnest(recipients) AS rcpt WHERE LOWER(rcpt) = LOWER($2))`,
-		mailboxID, email)
+		`DELETE FROM messages WHERE created_at <= $3
+		   AND (($1 <> '' AND mailbox_id = $1::uuid)
+		     OR LOWER(sender) = LOWER($2)
+		     OR EXISTS (SELECT 1 FROM unnest(recipients) AS rcpt WHERE LOWER(rcpt) = LOWER($2)))`,
+		mailboxID, email, upTo)
 	if err != nil {
 		return 0, fmt.Errorf("delete messages by subject: %w", err)
 	}

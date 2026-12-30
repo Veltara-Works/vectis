@@ -771,7 +771,7 @@ Enterprise SAML SSO. Adds `admins.saml_provider VARCHAR(50)` and `admins.saml_su
 
 ### erasure_tombstones (Migration 000020)
 
-GDPR Art.17 suppression list — re-applies erasure after a backup restore. No message content.
+GDPR Art.17 suppression list — re-applies erasure after a backup restore. No message content. Only what dates from before `erased_at` is removed again, so the address can be given out again.
 
 | Column | Type | Notes |
 |--------|------|-------|

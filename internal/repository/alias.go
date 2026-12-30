@@ -239,12 +239,13 @@ func (r *AliasRepo) ListBySubject(ctx context.Context, domainID, localPart, emai
 // only destination matches apply. The destination match is case-insensitive (audit
 // G-M1b): a forwarding alias to John.Doe@corp.example must still be erased when
 // the DSAR names the canonical john.doe@corp.example. LOWER() on both sides
-// matches already-stored mixed-case rows, so no migration is needed. Returns the
-// count deleted.
-func (r *AliasRepo) DeleteBySubject(ctx context.Context, domainID, localPart, email string) (int64, error) {
+// matches already-stored mixed-case rows, so no migration is needed. An alias that
+// was created or changed after upTo stays. Returns the count deleted.
+func (r *AliasRepo) DeleteBySubject(ctx context.Context, domainID, localPart, email string, upTo time.Time) (int64, error) {
 	tag, err := r.db.Exec(ctx,
-		`DELETE FROM aliases WHERE ($1 <> '' AND domain_id = $1::uuid AND source_local_part = $2) OR LOWER(destination) = LOWER($3)`,
-		domainID, localPart, email)
+		`DELETE FROM aliases WHERE updated_at <= $4
+		   AND (($1 <> '' AND domain_id = $1::uuid AND source_local_part = $2) OR LOWER(destination) = LOWER($3))`,
+		domainID, localPart, email, upTo)
 	if err != nil {
 		return 0, fmt.Errorf("delete aliases by subject: %w", err)
 	}
