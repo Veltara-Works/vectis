@@ -235,6 +235,13 @@ func TestSendRepeats(t *testing.T) {
 	if n := count("queue", "WARN", time.Minute, time.Hour); n != 4 {
 		t.Errorf("other warnings: %d in an hour, want one every 15 minutes (4)", n)
 	}
+	if n := count("disk", "CRITICAL", time.Minute, time.Hour); n != 4 {
+		t.Errorf("critical alerts: %d in an hour, want one every 15 minutes (4)", n)
+	}
+	a.Send(t.Context(), "WARN", "backup", "x")
+	if !a.Send(t.Context(), "CRITICAL", "backup", "x") {
+		t.Error("a service that got worse has to wait")
+	}
 }
 
 // A certificate warning whose email failed isn't put off for a day.

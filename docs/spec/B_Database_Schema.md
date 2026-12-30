@@ -304,7 +304,7 @@ CREATE INDEX idx_alert_history_active ON alert_history(resolved_at) WHERE resolv
 - `dedup_key`: Combination of service + severity (e.g., `postfix:error`). Same dedup_key won't be sent within the 15-minute dedup window.
 - `resolved_at`: NULL while the alert condition is active. Set when the condition clears, triggering a recovery notification.
 - Partial index `idx_alert_history_active` filters only unresolved alerts for fast lookup.
-- CRITICAL severity alerts bypass deduplication and are always sent immediately.
+- The same goes for CRITICAL alerts. The severity is part of the key, so a service that gets worse is reported at once.
 
 ---
 

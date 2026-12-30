@@ -142,7 +142,6 @@ alerts:
 
 ### Alert deduplication
 
-- Same alert is not sent more than once per 15 minutes (configurable)
+- Same alert is not sent more than once per 15 minutes, whatever its severity. A service that gets worse (WARN to CRITICAL) is a new alert and sent at once
 - Alert cleared when the condition resolves (sends a recovery notification)
-- CRITICAL alerts bypass deduplication — always sent immediately
 - Certificate alerts (`tls`) of either severity repeat once a day. If email alerts are off, they go to the admin's address (`api.admin_email`) anyway, as failed backups do
