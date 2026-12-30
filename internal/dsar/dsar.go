@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -160,30 +161,47 @@ func (s *Service) resolve(ctx context.Context, email string) (*resolved, error) 
 	return r, nil
 }
 
-// userDir returns the folder that holds a resolved subject's Maildir and filter
-// rules, or "" when the domain row is unknown or a path component isn't a safe
-// segment.
+// maildirPath returns the absolute Maildir path for a resolved subject, or ""
+// when the domain row is unknown or a path component isn't a safe segment.
 //
 // The domain name and local part become path components here; a crafted value
-// containing "/" or ".." could otherwise escape mailRoot on erase (which
-// deletes) or export (which reads). This is super-admin-gated so the exposure
-// is low, but reject any component that isn't a plain segment (G-L2). Returning
-// "" is the safe failure — callers already skip the maildir step on an empty
-// path (same as the domain-unknown case), so a traversal attempt no-ops rather
-// than touching an out-of-tree path.
-func (s *Service) userDir(r *resolved) string {
+// containing "/" or ".." could otherwise escape mailRoot. This is super-admin-gated
+// so the exposure is low, but reject any component that isn't a plain segment
+// (G-L2). Returning "" is the safe failure: the export skips the maildir step on an
+// empty path (same as the domain-unknown case).
+func (s *Service) maildirPath(r *resolved) string {
 	if r.domain == nil {
 		return ""
 	}
-	dir, _ := maildir.UserDir(s.mailRoot, r.domain.Name, r.localPart)
-	return dir
+	dir, ok := maildir.UserDir(s.mailRoot, r.domain.Name, r.localPart)
+	if !ok {
+		return ""
+	}
+	return filepath.Join(dir, "Maildir")
 }
 
-func (s *Service) maildirPath(r *resolved) string {
-	if dir := s.userDir(r); dir != "" {
-		return filepath.Join(dir, "Maildir")
+// removeUserDir deletes the folder with a resolved subject's Maildir and filter
+// rules, and reports whether there was one. Like maildirPath it leaves crafted
+// addresses alone, and os.Root keeps the deletion inside mailRoot in any case.
+func (s *Service) removeUserDir(r *resolved) (bool, error) {
+	if r.domain == nil {
+		return false, nil
 	}
-	return ""
+	dir, ok := maildir.UserDir("", r.domain.Name, r.localPart)
+	if !ok {
+		return false, nil
+	}
+	root, err := os.OpenRoot(s.mailRoot)
+	if err == nil {
+		defer root.Close()
+		if _, err = root.Lstat(dir); err == nil {
+			err = root.RemoveAll(dir)
+		}
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // ---------------------------------------------------------------------------
@@ -552,13 +570,8 @@ func (s *Service) purge(ctx context.Context, r *resolved, upTo time.Time) (purge
 	if r.mailbox != nil && r.mailbox.CreatedAt.After(upTo) {
 		return c, nil
 	}
-	if dir := s.userDir(r); dir != "" {
-		if _, statErr := os.Stat(dir); statErr == nil {
-			if rmErr := os.RemoveAll(dir); rmErr != nil {
-				return c, fmt.Errorf("remove maildir: %w", rmErr)
-			}
-			c.maildirRemoved = true
-		}
+	if c.maildirRemoved, err = s.removeUserDir(r); err != nil {
+		return c, fmt.Errorf("remove the mail and filter rules: %w", err)
 	}
 
 	if r.mailbox != nil {
