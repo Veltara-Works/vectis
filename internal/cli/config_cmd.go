@@ -16,7 +16,6 @@ import (
 
 	"github.com/Veltara-Works/vectis/internal/config"
 	"github.com/Veltara-Works/vectis/internal/engine"
-	"github.com/Veltara-Works/vectis/internal/repository"
 	"github.com/Veltara-Works/vectis/internal/version"
 )
 
@@ -533,16 +532,8 @@ func runDiff(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	// Query domains from Postgres.
-	domains, err := fetchDomains(cmd)
-	if err != nil {
-		return err
-	}
-
 	// Generate expected configs.
-	data := engine.NewTemplateData(cfg, secrets, domains)
-	data.SpamListEntries = fetchSpamListEntries(cmd)
-	files, err := engine.Generate(data)
+	files, err := engine.Generate(fetchDomainData(cmd).templateData(cfg, secrets))
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: template generation failed: %s\n", err)
 		os.Exit(1)
@@ -694,15 +685,8 @@ func runApply(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	// Query domains from Postgres.
-	domains, err := fetchDomains(cmd)
-	if err != nil {
-		return err
-	}
-
 	// Generate expected configs.
-	data := engine.NewTemplateData(cfg, secrets, domains)
-	data.SpamListEntries = fetchSpamListEntries(cmd)
+	data := fetchDomainData(cmd).templateData(cfg, secrets)
 	files, err := engine.Generate(data)
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: template generation failed: %s\n", err)
@@ -917,42 +901,20 @@ func loadConfigAndSecrets(cmd *cobra.Command) (*config.VectisConfig, *config.Vec
 	return cfg, secrets, nil
 }
 
-// fetchDomains connects to the database and retrieves all domains.
-func fetchDomains(cmd *cobra.Command) ([]repository.Domain, error) {
+// fetchDomainData reads what the generated config files take from the database.
+func fetchDomainData(cmd *cobra.Command) domainData {
 	pool, _, cleanup := connectDB(cmd)
 	defer cleanup()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	repo := repository.NewDomainRepo(pool)
-	domains, err := repo.List(ctx, nil)
+	data, err := readDomainData(ctx, pool)
 	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Error: failed to list domains: %s\n", err)
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
 		os.Exit(1)
 	}
-	return domains, nil
-}
-
-// fetchSpamListEntries connects to the database and retrieves all per-domain
-// allow/block entries for rspamd map generation. Best-effort: when the
-// table does not yet exist (pre-migration 000016) the error is logged and
-// an empty slice returned, so `vectis config diff/apply` still works on
-// older schemas.
-func fetchSpamListEntries(cmd *cobra.Command) []engine.SpamListInfo {
-	pool, _, cleanup := connectDB(cmd)
-	defer cleanup()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	repo := repository.NewSpamListRepo(pool)
-	entries, err := repo.ListAll(ctx)
-	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to load spam list entries (advanced spam config will be empty): %s\n", err)
-		return nil
-	}
-	return engine.SpamListInfosFrom(entries)
+	return data
 }
 
 func init() {

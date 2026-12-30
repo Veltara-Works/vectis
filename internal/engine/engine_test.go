@@ -2163,6 +2163,57 @@ func TestRspamdGlobalRedisAndGreylist(t *testing.T) {
 	}
 }
 
+// Domains and their lists may only change the spam filter's files: Reload
+// Config and every domain change in the api render those files alone, and
+// nothing else is reloaded for them.
+func TestDomainsOnlyChangeTheSpamFiltersFiles(t *testing.T) {
+	render := func(d *TemplateData) map[string]string {
+		files, err := Generate(d)
+		if err != nil {
+			t.Fatalf("generate: %v", err)
+		}
+		out := make(map[string]string, len(files))
+		for _, f := range files {
+			out[f.RelPath] = string(f.Content)
+		}
+		return out
+	}
+
+	none := testData()
+	none.Domains = nil
+	before := render(none)
+
+	yes, spam, reject := true, 4.5, 12.0
+	full := testData()
+	full.Domains[0].GreylistEnabled = &yes
+	full.Domains[0].SpamThreshold = &spam
+	full.Domains[0].RejectThreshold = &reject
+	full.Domains[0].StripSubmissionHeaders = []string{"X-Mailer"}
+	full.SpamListEntries = []SpamListInfo{
+		{DomainName: "example.com", Kind: "block", Scope: "domain", Pattern: "spam.example"},
+		{DomainName: "example.com", Kind: "allow", Scope: "email", Pattern: "vip@partner.example"},
+		{DomainName: "example.com", Kind: "dmarc_exception", Scope: "domain", Pattern: "registrar.example", Network: "192.0.2.1"},
+	}
+	after := render(full)
+
+	if len(after) != len(before) {
+		t.Errorf("%d files with a domain, %d without", len(after), len(before))
+	}
+	changed := 0
+	for path, content := range after {
+		if content == before[path] {
+			continue
+		}
+		changed++
+		if !strings.HasPrefix(path, "rspamd/") {
+			t.Errorf("%s changes with the domains, but the api doesn't render it", path)
+		}
+	}
+	if changed == 0 {
+		t.Error("no file changed with the domains")
+	}
+}
+
 // TestRspamdBayesExpiry guards #254: without the classifier's expire setting
 // the bayes_expiry module stays off, autolearned tokens never get a TTL and
 // the Bayes DB grows in Valkey without bound.

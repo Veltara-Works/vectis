@@ -26,14 +26,20 @@ type domainData struct {
 
 func readDomainData(ctx context.Context, pool *pgxpool.Pool) (domainData, error) {
 	domains, err := repository.NewDomainRepo(pool).List(ctx, nil)
-	if err != nil {
-		return domainData{}, err
+	var entries []repository.SpamListJoined
+	if err == nil {
+		entries, err = repository.NewSpamListRepo(pool).ListAll(ctx)
 	}
-	entries, err := repository.NewSpamListRepo(pool).ListAll(ctx)
 	if err != nil {
-		return domainData{}, err
+		return domainData{}, fmt.Errorf("failed to read the domains and their spam lists: %w", err)
 	}
 	return domainData{domains: domains, spamLists: engine.SpamListInfosFrom(entries)}, nil
+}
+
+func (d domainData) templateData(cfg *config.VectisConfig, secrets *config.VectisSecrets) *engine.TemplateData {
+	data := engine.NewTemplateData(cfg, secrets, d.domains)
+	data.SpamListEntries = d.spamLists
+	return data
 }
 
 // applyDomainChange makes the running server follow a domain that was just added
@@ -99,24 +105,19 @@ func howToFinish(cli, running string) string {
 	case err == nil && order < 0 && !strings.Contains(running, "-rc"):
 		// As after an update from the dashboard. It gets the latest stable release.
 		return "run: sudo vectis update self && sudo vectis config apply"
-	default: // for one, after a rollback; the server's own api can write them
-		return `click "Reload Config" on the dashboard; mail and web restart briefly`
+	default: // for one, after a rollback; the server's own api can write them. Before v0.1.73 it restarted more than it had to.
+		return `click "Reload Config" on the dashboard; mail and web may restart briefly`
 	}
 }
 
 // writeDomainChange writes the generated files that differ between before and
 // after, and no others: config.yaml may hold edits that wait for a config apply.
 func writeDomainChange(outputDir string, cfg *config.VectisConfig, secrets *config.VectisSecrets, before, after domainData) ([]engine.FileDiff, error) {
-	render := func(d domainData) ([]engine.GeneratedFile, error) {
-		data := engine.NewTemplateData(cfg, secrets, d.domains)
-		data.SpamListEntries = d.spamLists
-		return engine.Generate(data)
-	}
-	old, err := render(before)
+	old, err := engine.Generate(before.templateData(cfg, secrets))
 	if err != nil {
 		return nil, err
 	}
-	files, err := render(after)
+	files, err := engine.Generate(after.templateData(cfg, secrets))
 	if err != nil {
 		return nil, err
 	}

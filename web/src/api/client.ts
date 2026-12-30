@@ -339,7 +339,12 @@ export const api = {
   deleteAlias: (id: string) => request<void>('DELETE', `/aliases/${id}`),
 
   // Config
-  applyConfig: () => request<{ message: string }>('POST', '/config/apply'),
+  applyConfig: () =>
+    request<{
+      success: boolean
+      diffs: Array<{ path: string; status: string }> | null
+      results?: Array<{ service: string; success: boolean; error?: string }>
+    }>('POST', '/config/apply'),
   getConfig: () =>
     request<{
       config: { hostname: string; tls?: { provider?: string; email?: string } }

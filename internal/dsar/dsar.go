@@ -5,9 +5,10 @@
 // Export assembles a signed-by-the-operator zip: the subject's full message
 // bodies (read straight from the Maildir the api container mounts RW) plus an
 // account.json carrying the Art.15 metadata record. Erasure hard-deletes the
-// live mailbox, its on-disk mail, its message metadata and its aliases, then
-// writes a minimal erasure_tombstone so a later backup restore can re-apply the
-// erasure (the EDPB Feb-2026 top finding: erasure must survive a restore). It
+// live mailbox, its on-disk mail and filter rules, its message metadata and its
+// aliases, then writes a minimal erasure_tombstone so a later backup restore can
+// re-apply the erasure (the EDPB Feb-2026 top finding: erasure must survive a
+// restore). The address can be given to somebody else after that. Erasure
 // deliberately does NOT touch the audit trail or billing records — Art.17(3)
 // exemptions — and it never edits backups (ICO "beyond use + overwrite on
 // schedule").
@@ -20,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -163,12 +165,10 @@ func (s *Service) resolve(ctx context.Context, email string) (*resolved, error) 
 // when the domain row is unknown or a path component isn't a safe segment.
 //
 // The domain name and local part become path components here; a crafted value
-// containing "/" or ".." could otherwise escape mailRoot on erase (which
-// deletes) or export (which reads). This is super-admin-gated so the exposure
-// is low, but reject any component that isn't a plain segment (G-L2). Returning
-// "" is the safe failure — callers already skip the maildir step on an empty
-// path (same as the domain-unknown case), so a traversal attempt no-ops rather
-// than touching an out-of-tree path.
+// containing "/" or ".." could otherwise escape mailRoot. This is super-admin-gated
+// so the exposure is low, but reject any component that isn't a plain segment
+// (G-L2). Returning "" is the safe failure: the export skips the maildir step on an
+// empty path (same as the domain-unknown case).
 func (s *Service) maildirPath(r *resolved) string {
 	if r.domain == nil {
 		return ""
@@ -178,6 +178,30 @@ func (s *Service) maildirPath(r *resolved) string {
 		return ""
 	}
 	return filepath.Join(dir, "Maildir")
+}
+
+// removeUserDir deletes the folder with a resolved subject's Maildir and filter
+// rules, and reports whether there was one. Like maildirPath it leaves crafted
+// addresses alone, and os.Root keeps the deletion inside mailRoot in any case.
+func (s *Service) removeUserDir(r *resolved) (bool, error) {
+	if r.domain == nil {
+		return false, nil
+	}
+	dir, ok := maildir.UserDir("", r.domain.Name, r.localPart)
+	if !ok {
+		return false, nil
+	}
+	root, err := os.OpenRoot(s.mailRoot)
+	if err == nil {
+		defer root.Close()
+		if _, err = root.Lstat(dir); err == nil {
+			err = root.RemoveAll(dir)
+		}
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // ---------------------------------------------------------------------------
@@ -256,9 +280,8 @@ func (s *Service) Export(ctx context.Context, subject string, requestedBy *strin
 	// admin UUID from the API, or nil for an operator CLI run — never a sentinel
 	// string, which would fail the audit_log.admin_id UUID FK).
 	if s.audit != nil {
-		resID := subject
-		if err := s.audit.Log(ctx, requestedBy, "dsar.export", "data_subject", &resID, map[string]any{
-			"messages": sum.Messages, "mail_files": sum.MailFiles, "aliases": sum.Aliases,
+		if err := s.audit.Log(ctx, requestedBy, "dsar.export", "data_subject", nil, map[string]any{
+			"subject": subject, "messages": sum.Messages, "mail_files": sum.MailFiles, "aliases": sum.Aliases,
 		}, nil); err != nil {
 			s.logger.Warn("dsar: failed to audit export", "error", err)
 		}
@@ -447,7 +470,7 @@ type EraseResult struct {
 // the erasure survives a backup restore. erasedBy is the super-admin's UUID
 // (API) or nil (operator CLI). Returns ErrSubjectNotFound if no mailbox exists.
 //
-// Scope: mailbox, its on-disk mail, its message metadata and its aliases. A
+// Scope: mailbox, its on-disk mail and filter rules, its message metadata and its aliases. A
 // separate admin/operator account that happens to share the address is NOT
 // auto-deleted (that could lock the operator out of their own install); it is
 // reported via AdminRetained for manual review. The audit trail and billing
@@ -464,7 +487,8 @@ func (s *Service) Erase(ctx context.Context, subject string, erasedBy *string) (
 	res.SubjectEmail = subject
 	res.AdminRetained = r.admin != nil
 
-	counts, err := s.purge(ctx, r)
+	// Everything goes, even if a wrong clock has given it a date in the future.
+	counts, err := s.purge(ctx, r, time.Now().AddDate(100, 0, 0))
 	if err != nil {
 		return res, err
 	}
@@ -480,8 +504,8 @@ func (s *Service) Erase(ctx context.Context, subject string, erasedBy *string) (
 	res.TombstoneID = tomb.ID
 
 	if s.audit != nil {
-		resID := subject
-		if err := s.audit.Log(ctx, erasedBy, "dsar.erase", "data_subject", &resID, map[string]any{
+		if err := s.audit.Log(ctx, erasedBy, "dsar.erase", "data_subject", nil, map[string]any{
+			"subject":                  subject,
 			"message_metadata_deleted": res.MessageMetadata,
 			"aliases_deleted":          res.Aliases,
 			"mailbox_deleted":          res.MailboxDeleted,
@@ -514,18 +538,20 @@ type purgeCounts struct {
 	maildirRemoved bool
 }
 
-// purge removes the live personal data for a resolved subject. It is shared by
-// Erase and the tombstone reconciler, and is safe to run when some rows are
-// already gone (idempotent). Message metadata is deleted BEFORE the mailbox so
-// the mailbox_id link is still intact for the inbound filter.
-func (s *Service) purge(ctx context.Context, r *resolved) (purgeCounts, error) {
+// purge removes the live personal data for a resolved subject that is from before
+// upTo. What is newer belongs to whoever has the address now, so a mailbox that was
+// created later stays, with everything in it. It is shared by Erase and the tombstone
+// reconciler, and is safe to run when some rows are already gone (idempotent).
+// Message metadata is deleted BEFORE the mailbox so the mailbox_id link is still
+// intact for the inbound filter.
+func (s *Service) purge(ctx context.Context, r *resolved, upTo time.Time) (purgeCounts, error) {
 	var c purgeCounts
 
 	mailboxID := ""
 	if r.mailbox != nil {
 		mailboxID = r.mailbox.ID
 	}
-	n, err := s.messages.DeleteBySubject(ctx, mailboxID, r.email)
+	n, err := s.messages.DeleteBySubject(ctx, mailboxID, r.email, upTo)
 	if err != nil {
 		return c, err
 	}
@@ -535,19 +561,17 @@ func (s *Service) purge(ctx context.Context, r *resolved) (purgeCounts, error) {
 	if r.domain != nil {
 		domainID = r.domain.ID
 	}
-	na, err := s.aliases.DeleteBySubject(ctx, domainID, r.localPart, r.email)
+	na, err := s.aliases.DeleteBySubject(ctx, domainID, r.localPart, r.email, upTo)
 	if err != nil {
 		return c, err
 	}
 	c.aliases = na
 
-	if path := s.maildirPath(r); path != "" {
-		if _, statErr := os.Stat(path); statErr == nil {
-			if rmErr := os.RemoveAll(path); rmErr != nil {
-				return c, fmt.Errorf("remove maildir: %w", rmErr)
-			}
-			c.maildirRemoved = true
-		}
+	if r.mailbox != nil && r.mailbox.CreatedAt.After(upTo) {
+		return c, nil
+	}
+	if c.maildirRemoved, err = s.removeUserDir(r); err != nil {
+		return c, fmt.Errorf("remove the mail and filter rules: %w", err)
 	}
 
 	if r.mailbox != nil {
@@ -574,9 +598,9 @@ type ReconcileSummary struct {
 }
 
 // ReconcileTombstones re-applies every recorded erasure against current live
-// data. Run on startup (a restore that resurrected an erased subject is undone
-// the moment the server comes back) and available on demand. It is idempotent:
-// on a healthy system every tombstone re-purges nothing.
+// data from before it. Run on startup (a restore that resurrected an erased subject
+// is undone the moment the server comes back) and available on demand. It is
+// idempotent: on a healthy system every tombstone re-purges nothing.
 func (s *Service) ReconcileTombstones(ctx context.Context) (ReconcileSummary, error) {
 	var sum ReconcileSummary
 	tombs, err := s.tombstones.List(ctx)
@@ -592,7 +616,7 @@ func (s *Service) ReconcileTombstones(ctx context.Context) (ReconcileSummary, er
 			s.logger.Warn("dsar: reconcile resolve failed", "subject", t.SubjectEmail, "error", err)
 			continue
 		}
-		c, err := s.purge(ctx, r)
+		c, err := s.purge(ctx, r, t.ErasedAt)
 		if err != nil {
 			s.logger.Error("dsar: reconcile purge failed", "subject", t.SubjectEmail, "error", err)
 			continue
@@ -609,8 +633,8 @@ func (s *Service) ReconcileTombstones(ctx context.Context) (ReconcileSummary, er
 				"subject", t.SubjectEmail, "messages", c.messages, "aliases", c.aliases,
 				"mailbox_deleted", c.mailboxDeleted, "maildir_removed", c.maildirRemoved)
 			if s.audit != nil {
-				resID := t.SubjectEmail
-				if err := s.audit.Log(ctx, nil, "dsar.reconcile", "data_subject", &resID, map[string]any{
+				if err := s.audit.Log(ctx, nil, "dsar.reconcile", "data_subject", nil, map[string]any{
+					"subject":                 t.SubjectEmail,
 					"message_metadata_purged": c.messages,
 					"aliases_purged":          c.aliases,
 					"mailbox_deleted":         c.mailboxDeleted,

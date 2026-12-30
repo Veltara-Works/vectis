@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/Veltara-Works/vectis/internal/config"
 	"github.com/Veltara-Works/vectis/internal/engine"
 	"github.com/Veltara-Works/vectis/internal/repository"
@@ -91,20 +89,6 @@ func TestRenderDataFailsWhenSpamListsCannotBeLoaded(t *testing.T) {
 		fakeSpamLists{err: errors.New("connection reset")}, "")
 	if err == nil {
 		t.Fatal("renderData succeeded with a spam-list load error; it would render empty maps")
-	}
-}
-
-// Before migration 000016 the table does not exist, so no lists can exist yet.
-func TestRenderDataToleratesMissingSpamListTable(t *testing.T) {
-	cfg, secrets := testCfg()
-	missing := fmt.Errorf("list all spam list entries: %w", &pgconn.PgError{Code: "42P01"})
-	data, err := renderData(context.Background(), cfg, secrets, fakeDomains{},
-		fakeSpamLists{err: missing}, "")
-	if err != nil {
-		t.Fatalf("renderData: %v", err)
-	}
-	if len(data.SpamListEntries) != 0 {
-		t.Errorf("SpamListEntries = %v, want none", data.SpamListEntries)
 	}
 }
 

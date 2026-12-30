@@ -73,7 +73,7 @@ func TestMessageDeleteBySubject_CaseInsensitive(t *testing.T) {
 		t.Errorf("ListBySubject(canonical) matched %d rows, want 2 (mixed-case export leak)", len(listed))
 	}
 
-	n, err := repo.DeleteBySubject(ctx, "", canonical)
+	n, err := repo.DeleteBySubject(ctx, "", canonical, time.Now())
 	if err != nil {
 		t.Fatalf("DeleteBySubject: %v", err)
 	}
@@ -179,7 +179,7 @@ func TestAliasDeleteBySubject_CaseInsensitiveDestination(t *testing.T) {
 		t.Errorf("ListBySubject(canonical) matched %d aliases, want 1 (mixed-case destination export leak)", len(listed))
 	}
 
-	n, err := repo.DeleteBySubject(ctx, domain.ID, noSource, canonical)
+	n, err := repo.DeleteBySubject(ctx, domain.ID, noSource, canonical, time.Now())
 	if err != nil {
 		t.Fatalf("DeleteBySubject: %v", err)
 	}

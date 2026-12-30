@@ -24,16 +24,12 @@ const dedupWindow = 15 * time.Minute
 const certRepeat = 24 * time.Hour
 
 // repeatAfter is how long an alert that keeps firing waits until it is sent
-// again; 0 sends it every time.
-func repeatAfter(service, severity string) time.Duration {
-	switch {
-	case service == "tls":
+// again. The checks run every minute, so critical ones have to wait as well.
+func repeatAfter(service string) time.Duration {
+	if service == "tls" {
 		return certRepeat
-	case strings.EqualFold(severity, "CRITICAL"):
-		return 0
-	default:
-		return dedupWindow
 	}
+	return dedupWindow
 }
 
 // emailSendTimeout bounds the whole SMTP exchange (dial + envelope + data). The
@@ -166,15 +162,13 @@ func (a *Alerter) webhookReady() bool {
 func (a *Alerter) Send(ctx context.Context, severity, service, message string) bool {
 	dedupKey := dedupKeyFor(service, severity)
 
-	if wait := repeatAfter(service, severity); wait > 0 {
-		recent, err := a.alerts.FindRecent(ctx, dedupKey, wait)
-		if err != nil {
-			a.logger.Error("alert dedup lookup failed", "error", err)
-			// Proceed with sending rather than silently dropping.
-		} else if covers(recent, time.Now()) {
-			a.logger.Debug("alert deduplicated", "dedup_key", dedupKey, "last_sent", recent.SentAt)
-			return false
-		}
+	recent, err := a.alerts.FindRecent(ctx, dedupKey, repeatAfter(service))
+	if err != nil {
+		a.logger.Error("alert dedup lookup failed", "error", err)
+		// Proceed with sending rather than silently dropping.
+	} else if covers(recent, time.Now()) {
+		a.logger.Debug("alert deduplicated", "dedup_key", dedupKey, "last_sent", recent.SentAt)
+		return false
 	}
 
 	// Record alert in history.
@@ -186,7 +180,7 @@ func (a *Alerter) Send(ctx context.Context, severity, service, message string) b
 
 	// Send via email.
 	if a.EmailReady() && !a.sendEmail(severity, service, message, suggestedAction) &&
-		repeatAfter(service, severity) > dedupWindow {
+		repeatAfter(service) > dedupWindow {
 		a.Undelivered(ctx, service)
 	}
 

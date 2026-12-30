@@ -54,6 +54,10 @@ curl -fsS -H "X-API-Key: $ADMIN_KEY" \
     -o subject.zip
 ```
 
+The zip doesn't contain the subject's mail filter rules. If the request covers
+them, add the user's `sieve` folder by hand: the archive from the manual Step 2
+has it.
+
 Engagement tracking events are **excluded by design** — the IP/user-agent
 rows in `email_events` are the *recipients'* personal data, not the
 subject's. (The manual Step 3c is the same data; include it only if your
@@ -61,8 +65,9 @@ legal advice specifically calls for it.)
 
 ### Erasure (GDPR Art. 17)
 
-Hard-deletes the live **mailbox, its on-disk mail, message metadata and
-aliases** in one operation, then records an `erasure_tombstone`.
+Hard-deletes the live **mailbox, its on-disk mail and mail filter rules,
+message metadata and aliases** in one operation, then records an
+`erasure_tombstone`.
 
 ```bash
 docker exec vectis-api vectis dsar erase \
@@ -80,12 +85,18 @@ Key behaviours, all visible in the `dsar.erase` audit entry:
 - **Restore survival.** The tombstone is re-applied on every server start
   (and on demand): if a backup restore resurrects the subject's
   mailbox/mail/metadata, it is re-purged the moment the server boots. This
-  is the EDPB Feb-2026 coordinated-enforcement top finding. List recorded
+  is the EDPB Feb-2026 coordinated-enforcement top finding. What was purged
+  again is in the audit log as `dsar.reconcile`. List recorded
   erasures with `vectis dsar erasures` (or `GET …/admin/dsar/erasures`).
   `vectis backup restore` carries the tombstones that are newer than the
   backup over into the restored database (since v0.1.72). A **new** server
   has none to carry over: after a restore there, repeat the erasures made
   since the backup.
+- **The address can be given out again.** The tombstone only removes what dates
+  from before the erasure. A mailbox that is created under the address later
+  belongs to its new owner and stays, with its mail. So do messages that others
+  send to the address after the erasure, in the message log. After a restore to a
+  time before the new mailbox existed, the mail in its folder is removed as well.
 - **Audit + billing retained** under Art. 17(3) — the erasure does not
   touch the audit trail or billing records. Document this in your response.
 - **Backups are never edited** (ICO "beyond use + overwrite on schedule")
@@ -154,11 +165,13 @@ remaining queries.
 
 ## Step 2 — Export the Maildir (the bulk of the data)
 
-The mail bodies and attachments live on disk under
-`/var/vectis/mail/<domain>/<local_part>/Maildir/`. Tarball it:
+The mail bodies and attachments live under
+`/var/vectis/mail/<domain>/<local_part>/Maildir/` inside the mail containers
+(a Docker volume, not the folder of the same name on the host). Tarball the
+user's folder:
 
 ```bash
-# Run on the host (not inside a container).
+# Run on the host.
 DOMAIN="example.com"
 LOCAL="subject"
 SUBJECT_ID="$DOMAIN-$LOCAL"   # used in output filename
@@ -166,13 +179,14 @@ OUT_DIR="/tmp/dsar-${SUBJECT_ID}-$(date -u +%Y%m%d)"
 
 mkdir -p "$OUT_DIR"
 
-sudo tar -czf "$OUT_DIR/maildir.tar.gz" \
-    -C "/var/vectis/mail/$DOMAIN" "$LOCAL"
+sudo docker exec vectis-dovecot tar -czf - \
+    -C "/var/vectis/mail/$DOMAIN" "$LOCAL" > "$OUT_DIR/maildir.tar.gz"
 
 ls -lh "$OUT_DIR/maildir.tar.gz"
 ```
 
-This captures the data subject's actual emails. Maildir is a
+This captures the data subject's actual emails and their mail filter rules
+(`sieve/`). Maildir is a
 plain-text on-disk format — the requester can extract the tarball
 and open individual messages with any mail reader (Thunderbird,
 mutt, or just `less`).
@@ -426,7 +440,7 @@ $PSQL -c "SELECT details->>'maildir_purged' AS maildir_purged
 
 # 2. Manual fallback ONLY if step 1a returned false (e.g. domain
 #    lookup failed at delete time, or a pre-v0.1.16 install).
-sudo rm -rf "/var/vectis/mail/example.com/subject"
+sudo docker exec vectis-dovecot rm -rf "/var/vectis/mail/example.com/subject"
 
 # 3. Erase messages rows (survive the delete — see table above).
 #    Capture their Message-IDs first if you need them for step 4.

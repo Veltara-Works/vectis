@@ -352,9 +352,9 @@ Behaviour at the gate:
 | Method | Endpoint | Purpose | Auth |
 |--------|----------|---------|------|
 | GET | /api/v1/config | Get current config (secrets redacted) | super |
-| GET | /api/v1/config/diff | Diff between current and desired state | super |
+| GET | /api/v1/config/diff | What `config/apply` would change | super |
 | POST | /api/v1/config/validate | Validate config without applying | super |
-| POST | /api/v1/config/apply | Apply config changes (triggers reload/restart per matrix) | super |
+| POST | /api/v1/config/apply | Bring the spam filter's files in line with the domains and their lists, and have Rspamd load them. `success` is false, with the reason in `results`, if it couldn't. No other files: the api container doesn't have them; they come from config.yaml through `vectis config apply` | super |
 
 ---
 

@@ -77,6 +77,7 @@ func TestDSARExportEraseReconcile(t *testing.T) {
 		_, _ = pool.Exec(bg, `DELETE FROM messages WHERE domain_id = $1`, dom.ID)
 		_, _ = pool.Exec(bg, `DELETE FROM aliases WHERE domain_id = $1`, dom.ID)
 		_, _ = pool.Exec(bg, `DELETE FROM mailboxes WHERE domain_id = $1`, dom.ID)
+		_, _ = pool.Exec(bg, `DELETE FROM audit_log WHERE details->>'subject' = $1`, subject)
 		_, _ = domains.Delete(bg, dom.ID)
 	}()
 
@@ -95,7 +96,7 @@ func TestDSARExportEraseReconcile(t *testing.T) {
 	// Mirror production message shapes (see handle_inbound.go / handle_send.go):
 	// inbound rows are stored with mailbox_id NULL and the subject only in
 	// recipients, so the DSAR filter must match on recipients, not mailbox_id.
-	mkMsg := func(sender string, recipients []string, dir string) {
+	mkMsg := func(sender string, recipients []string, dir string, at time.Time) {
 		m := &repository.Message{
 			DomainID:   dom.ID,
 			MailboxID:  nil, // inbound never sets it; outbound here exercises the same path
@@ -104,28 +105,34 @@ func TestDSARExportEraseReconcile(t *testing.T) {
 			Sender:     sender,
 			Recipients: recipients,
 			Status:     "received",
-			CreatedAt:  time.Now().UTC(),
+			CreatedAt:  at.UTC(),
 		}
 		if err := messages.Create(ctx, m); err != nil {
 			t.Fatalf("create message: %v", err)
 		}
 	}
-	mkMsg("outsider@other.example", []string{subject}, "inbound")  // matched via recipients (mailbox_id NULL)
-	mkMsg(subject, []string{"outsider@other.example"}, "outbound") // matched via sender
+	mkMsg("outsider@other.example", []string{subject}, "inbound", time.Now())  // matched via recipients (mailbox_id NULL)
+	mkMsg(subject, []string{"outsider@other.example"}, "outbound", time.Now()) // matched via sender
 
-	// Real Maildir on disk: two stored messages.
+	// The mailbox's folder on disk: two stored messages, and a filter rule.
 	mailRoot := t.TempDir()
-	maildir := filepath.Join(mailRoot, domainName, localPart, "Maildir")
-	for _, sub := range []string{"cur", "new"} {
-		if err := os.MkdirAll(filepath.Join(maildir, sub), 0o755); err != nil {
-			t.Fatalf("mkdir maildir: %v", err)
+	userDir := filepath.Join(mailRoot, domainName, localPart)
+	write := func(name, body string) {
+		t.Helper()
+		path := filepath.Join(userDir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
 	writeMail := func(sub, name, body string) {
-		if err := os.WriteFile(filepath.Join(maildir, sub, name), []byte(body), 0o644); err != nil {
-			t.Fatalf("write mail: %v", err)
-		}
+		t.Helper()
+		write(filepath.Join("Maildir", sub, name), body)
 	}
+	const rule = `redirect "alice-private@other.example";`
+	write("sieve/rules.sieve", rule)
 	writeMail("cur", "1700000000.M1.host", "Subject: hello\r\n\r\nstored body one\r\n")
 	writeMail("new", "1700000001.M2.host", "Subject: world\r\n\r\nstored body two\r\n")
 
@@ -189,8 +196,8 @@ func TestDSARExportEraseReconcile(t *testing.T) {
 	if mb2, _ := mailboxes.GetByEmail(ctx, dom.ID, localPart); mb2 != nil {
 		t.Error("mailbox should be gone after erase")
 	}
-	if _, statErr := os.Stat(maildir); !os.IsNotExist(statErr) {
-		t.Error("maildir should be removed after erase")
+	if _, statErr := os.Stat(userDir); !os.IsNotExist(statErr) {
+		t.Error("mail and filter rules should be removed after erase")
 	}
 	var msgCount int
 	pool.QueryRow(ctx, `SELECT count(*) FROM messages WHERE domain_id = $1`, dom.ID).Scan(&msgCount)
@@ -201,19 +208,38 @@ func TestDSARExportEraseReconcile(t *testing.T) {
 		t.Error("tombstone should exist after erase")
 	}
 
-	// --- Reconcile after a simulated restore ---
-	// Resurrect the mailbox + a message + the maildir, then reconcile.
+	// --- A restore brings everything back, with its old dates ---
+	before := time.Now().Add(-24 * time.Hour)
 	if _, err := mailboxes.Create(ctx, repository.MailboxCreate{
 		DomainID: dom.ID, LocalPart: localPart, PasswordHash: "x",
 	}); err != nil {
 		t.Fatalf("re-create mailbox (restore sim): %v", err)
 	}
-	mkMsg("outsider@other.example", []string{subject}, "inbound") // inbound shape: mailbox_id NULL
-	if err := os.MkdirAll(filepath.Join(maildir, "new"), 0o755); err != nil {
-		t.Fatalf("recreate maildir: %v", err)
+	if _, err := aliases.Create(ctx, repository.AliasCreate{
+		DomainID: dom.ID, SourceLocalPart: "alias-of-alice", Destination: subject,
+	}); err != nil {
+		t.Fatalf("re-create alias (restore sim): %v", err)
 	}
+	for _, table := range []string{"mailboxes", "aliases"} {
+		if _, err := pool.Exec(ctx, `UPDATE `+table+` SET created_at = $1, updated_at = $1 WHERE domain_id = $2`, before, dom.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkMsg("outsider@other.example", []string{subject}, "inbound", before) // inbound shape: mailbox_id NULL
 	writeMail("new", "1700000002.M3.host", "Subject: resurrected\r\n\r\nshould be purged\r\n")
+	write("sieve/rules.sieve", rule)
 
+	count := func(query string, args ...any) (n int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, query, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	left := func(table string) int {
+		t.Helper()
+		return count(`SELECT count(*) FROM `+table+` WHERE domain_id = $1`, dom.ID)
+	}
 	rsum, err := svc.ReconcileTombstones(ctx)
 	if err != nil {
 		t.Fatalf("reconcile: %v", err)
@@ -221,13 +247,68 @@ func TestDSARExportEraseReconcile(t *testing.T) {
 	if rsum.Resurrected < 1 {
 		t.Errorf("reconcile should have re-applied at least one erasure, got %+v", rsum)
 	}
-	if mb4, _ := mailboxes.GetByEmail(ctx, dom.ID, localPart); mb4 != nil {
-		t.Error("reconcile should have re-purged the resurrected mailbox")
+	if m, a, r := left("mailboxes"), left("aliases"), left("messages"); m+a+r != 0 {
+		t.Errorf("after the restore %d mailboxes, %d aliases, %d messages stay; want none", m, a, r)
 	}
-	if _, statErr := os.Stat(maildir); !os.IsNotExist(statErr) {
-		t.Error("reconcile should have re-removed the resurrected maildir")
+	if _, statErr := os.Stat(userDir); !os.IsNotExist(statErr) {
+		t.Error("reconcile should have re-removed the resurrected mail and filter rules")
 	}
 	if tomb, _ := tombstones.GetBySubject(ctx, subject); tomb == nil || tomb.ReconcileRuns < 1 {
 		t.Errorf("tombstone reconcile_runs should have incremented: %+v", tomb)
+	}
+
+	// --- Somebody else gets the address ---
+	owner, err := mailboxes.Create(ctx, repository.MailboxCreate{DomainID: dom.ID, LocalPart: localPart, PasswordHash: "y"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aliases.Create(ctx, repository.AliasCreate{DomainID: dom.ID, SourceLocalPart: "team", Destination: subject}); err != nil {
+		t.Fatal(err)
+	}
+	// This one is older than the erasure, but used to lead somewhere else.
+	redirected, err := aliases.Create(ctx, repository.AliasCreate{DomainID: dom.ID, SourceLocalPart: "sales", Destination: "bob@" + domainName})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE aliases SET created_at = $1, updated_at = $1 WHERE id = $2`, before, redirected.ID); err != nil {
+		t.Fatal(err)
+	}
+	to := subject
+	if _, err := aliases.Update(ctx, redirected.ID, repository.AliasUpdate{Destination: &to}); err != nil {
+		t.Fatal(err)
+	}
+	mkMsg("outsider@other.example", []string{subject}, "inbound", time.Now())
+	mkMsg("outsider@other.example", []string{subject}, "inbound", before) // came back with a restore
+	writeMail("new", "1900000000.M4.host", "Subject: for the new owner\r\n\r\nhello\r\n")
+	write("sieve/rules.sieve", "keep;")
+	for range 2 { // every start
+		if _, err := svc.ReconcileTombstones(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if mb, err := mailboxes.GetByEmail(ctx, dom.ID, localPart); err != nil || mb == nil || mb.ID != owner.ID {
+		t.Errorf("the new owner's mailbox: %+v, %v; want it untouched", mb, err)
+	}
+	if a, r := left("aliases"), left("messages"); a != 2 || r != 1 {
+		t.Errorf("%d aliases, %d messages; want 2 and 1, only what is newer than the erasure", a, r)
+	}
+	for _, name := range []string{"Maildir/new/1900000000.M4.host", "sieve/rules.sieve"} {
+		if _, err := os.Stat(filepath.Join(userDir, name)); err != nil {
+			t.Errorf("the new owner's %s: %v", name, err)
+		}
+	}
+
+	// --- And is erased later as well ---
+	if _, err := svc.Erase(ctx, subject, nil); err != nil {
+		t.Fatal(err)
+	}
+	if m, a, r := left("mailboxes"), left("aliases"), left("messages"); m+a+r != 0 {
+		t.Errorf("after the second erasure %d mailboxes, %d aliases, %d messages stay; want none", m, a, r)
+	}
+
+	for action, want := range map[string]int{"dsar.export": 1, "dsar.erase": 2, "dsar.reconcile": 2} {
+		if n := count(`SELECT count(*) FROM audit_log WHERE action = $1 AND details->>'subject' = $2`, action, subject); n != want {
+			t.Errorf("%d entries %s in the audit log, want %d", n, action, want)
+		}
 	}
 }

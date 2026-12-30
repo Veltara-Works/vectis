@@ -776,8 +776,8 @@ func (s *Server) startBackupSchedulerLocked() {
 	// distinct from the C-1 staleness signal's "backup" key) so the monitor's
 	// last-success health check can't auto-resolve a real run-failure: after a
 	// single night's failure the last success is still recent, so C-1 reads
-	// healthy and would otherwise clear the alert within a minute. CRITICAL
-	// bypasses the 15-min dedup so a nightly failure is never suppressed. A
+	// healthy and would otherwise clear the alert within a minute. The next
+	// failure is sent again: an alert holds back its repeats for 15 minutes. A
 	// subsequent successful run resolves it. Injected as callbacks so
 	// internal/backup never imports internal/monitor (avoids an import cycle).
 	if s.alerter != nil {
