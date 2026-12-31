@@ -129,6 +129,7 @@ func (s *Server) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusBadRequest, "INVALID_LOCAL_PART", "Invalid local part format")
 		return
 	}
+	req.LocalPart = repository.NormalizeLocalPart(req.LocalPart)
 	if err := auth.ValidatePasswordStrength(req.Password); err != nil {
 		respondError(w, r, http.StatusBadRequest, "WEAK_PASSWORD", err.Error())
 		return
@@ -185,6 +186,9 @@ func (s *Server) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 	if existing != nil {
 		respondError(w, r, http.StatusConflict, "MAILBOX_EXISTS",
 			fmt.Sprintf("Mailbox %s@%s already exists", req.LocalPart, domain.Name))
+		return
+	}
+	if !s.mailboxGetsItsMail(w, r, domain, req.LocalPart) {
 		return
 	}
 
@@ -263,7 +267,8 @@ func (s *Server) handleGetMailbox(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 	mailboxID := chi.URLParam(r, "mailboxID")
 
-	if _, ok := s.requireMailboxAccess(w, r, mailboxID); !ok {
+	current, ok := s.requireMailboxAccess(w, r, mailboxID)
+	if !ok {
 		return
 	}
 
@@ -292,6 +297,17 @@ func (s *Server) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		update.PasswordHash = &hash
+	}
+	if req.Active != nil && *req.Active && !current.Active {
+		domain, err := s.domains.GetByID(r.Context(), current.DomainID)
+		if err != nil || domain == nil {
+			s.logger.Error("get domain failed", "error", err)
+			respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to get domain")
+			return
+		}
+		if !s.mailboxGetsItsMail(w, r, domain, current.LocalPart) {
+			return
+		}
 	}
 
 	mailbox, err := s.mailboxes.Update(r.Context(), mailboxID, update)

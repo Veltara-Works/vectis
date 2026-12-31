@@ -93,7 +93,7 @@ func TestMessageDeleteBySubject_CaseInsensitive(t *testing.T) {
 
 // U-1 (G-M1 gate): a mailbox provisioned with a mixed-case local part must still
 // resolve for a DSAR issued against the canonical lowercase address. The DSAR
-// resolve() gate calls GetByEmail (exact) then falls back to GetByEmailFold;
+// resolve() gate calls GetByEmail then falls back to GetByEmailFold;
 // without the fold, erase/export 404 with ErrSubjectNotFound and nothing is
 // erased even though the repo-level SQL is case-insensitive.
 func TestMailboxGetByEmailFold_CaseInsensitive(t *testing.T) {
@@ -117,14 +117,18 @@ func TestMailboxGetByEmailFold_CaseInsensitive(t *testing.T) {
 		t.Fatalf("create mailbox: %v", err)
 	}
 	defer repo.Delete(ctx, mb.ID)
+	// Names were stored as typed before v0.1.74, and a restored backup can bring one back.
+	if _, err := testPool.Exec(ctx, `UPDATE mailboxes SET local_part = 'John.Doe' WHERE id = $1`, mb.ID); err != nil {
+		t.Fatalf("store the name with capitals: %v", err)
+	}
 
 	// Exact-case lookup still works and is unaffected.
 	if got, err := repo.GetByEmail(ctx, domain.ID, "John.Doe"); err != nil || got == nil {
 		t.Fatalf("GetByEmail exact: got=%v err=%v", got, err)
 	}
-	// Canonical lowercase must miss the exact lookup...
+	// Canonical lowercase must miss the normal lookup...
 	if got, err := repo.GetByEmail(ctx, domain.ID, "john.doe"); err != nil || got != nil {
-		t.Fatalf("GetByEmail(lowercase) should miss exact-match: got=%v err=%v", got, err)
+		t.Fatalf("GetByEmail(lowercase) should miss the stored John.Doe: got=%v err=%v", got, err)
 	}
 	// ...but resolve via the fold lookup, returning the STORED mixed-case value.
 	got, err := repo.GetByEmailFold(ctx, domain.ID, "john.doe")

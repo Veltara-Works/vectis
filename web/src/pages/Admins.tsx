@@ -342,10 +342,11 @@ export default function AdminsPage() {
                 <td className="text-muted">{a.last_login_at ? new Date(a.last_login_at).toLocaleString() : 'never'}</td>
                 <td className="text-muted">{new Date(a.created_at).toLocaleDateString()}</td>
                 <td>
-                  {!a.totp_enabled && (
+                  {/* These two always act on the account you are signed in with. */}
+                  {a.id === currentAdminId && !a.totp_enabled && (
                     <button className="btn btn-sm" style={{ marginRight: '0.5rem' }} onClick={handleTotpSetup}>Setup TOTP</button>
                   )}
-                  {a.totp_enabled && (
+                  {a.id === currentAdminId && a.totp_enabled && (
                     <button className="btn btn-sm btn-danger" style={{ marginRight: '0.5rem' }} onClick={handleTotpDisable}>Disable TOTP</button>
                   )}
                   <button className="btn btn-sm" style={{ marginRight: '0.5rem' }} onClick={() => openEdit(a)}>Edit</button>

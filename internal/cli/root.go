@@ -116,6 +116,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	srv.StartAuditPruner()
 	srv.StartRetentionSweeper()
 	srv.StartUpdateChecker()
+	srv.LowercaseNames("/var/vectis/mail")
 	srv.ReconcileErasureTombstones() // re-apply DSAR erasures that a restore may have resurrected
 	srv.StartSessionCleaner()
 	srv.ReconcileIncompleteBackups() // fail crash-orphaned backup jobs before the scheduler (C-3); synchronous, must precede StartBackupScheduler

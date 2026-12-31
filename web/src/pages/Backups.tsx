@@ -196,6 +196,15 @@ export default function BackupsPage() {
         </div>
       </div>
 
+      <div className="card mb-2">
+        <h3 className="mb-1">Keep a copy of secrets.yaml</h3>
+        <p className="text-muted" style={{ margin: 0 }}>
+          The backups are encrypted, and the key is in <code>/etc/vectis/secrets.yaml</code>, which is not in the backups.
+          Without that file, no backup can be restored on a new server. Keep a copy of it, and of the backups themselves,
+          away from this server. The file also holds passwords, so choose a safe place.
+        </p>
+      </div>
+
       {jobStatus && (
         <div className="card">
           <h3 className="mb-1">Backup in Progress</h3>

@@ -357,7 +357,7 @@ func runInstall(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), "  usual ones, such as another web server on port 80. Fix it, then run")
 		fmt.Fprintln(cmd.OutOrStdout(), "  `sudo vectis install` again: it goes on from here.")
 		fmt.Fprintln(cmd.OutOrStdout())
-		printAdminAccess(cmd, cfg.Hostname, secrets.API.AdminEmail, generatedAdminPassword)
+		printAdminAccess(cmd, cfg.Hostname, secrets.API.AdminEmail, generatedAdminPassword, false)
 		fmt.Fprintln(cmd.OutOrStdout(), "═══════════════════════════════════════════")
 		os.Exit(1)
 	}
@@ -462,7 +462,7 @@ func runInstall(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), "  Vectis is ready!")
 	}
 	fmt.Fprintln(cmd.OutOrStdout())
-	printAdminAccess(cmd, cfg.Hostname, secrets.API.AdminEmail, generatedAdminPassword)
+	printAdminAccess(cmd, cfg.Hostname, secrets.API.AdminEmail, generatedAdminPassword, cfg.Webmail.Enabled)
 
 	printHostnameDNS(cmd, cfg.Hostname)
 
@@ -473,6 +473,11 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	fmt.Fprintln(cmd.OutOrStdout(), "  3. Log in and follow the Setup Wizard: it adds your first mail")
 	fmt.Fprintln(cmd.OutOrStdout(), "     domain and shows the MX / SPF / DKIM / DMARC records to")
 	fmt.Fprintln(cmd.OutOrStdout(), "     publish for it. (From the CLI: 'vectis domain add'.)")
+	fmt.Fprintln(cmd.OutOrStdout(), "  4. Turn on automatic backups: the last step of the wizard, or")
+	fmt.Fprintln(cmd.OutOrStdout(), "     the Backups page")
+	fmt.Fprintf(cmd.OutOrStdout(), "  5. Keep a copy of %s away from this\n", filepath.Join(configDir, "secrets.yaml"))
+	fmt.Fprintln(cmd.OutOrStdout(), "     server, in a safe place: it holds passwords, and the key without")
+	fmt.Fprintln(cmd.OutOrStdout(), "     which no backup can be restored on a new server.")
 	fmt.Fprintln(cmd.OutOrStdout())
 	// TLS footer varies based on what actually happened with cert issuance.
 	// Happy path (servedCert): one-line confirmation, issuer name named.
@@ -516,7 +521,7 @@ func runInstall(cmd *cobra.Command, args []string) error {
 
 // printAdminAccess shows how to sign in to the dashboard. The generated password goes
 // green-bold on a terminal: it is shown only once, and whoever misses it is locked out.
-func printAdminAccess(cmd *cobra.Command, hostname, email, generatedPassword string) {
+func printAdminAccess(cmd *cobra.Command, hostname, email, generatedPassword string, webmail bool) {
 	fmt.Fprintf(cmd.OutOrStdout(), "  Admin URL:      %s\n", green(fmt.Sprintf("https://%s/admin", hostname)))
 	fmt.Fprintf(cmd.OutOrStdout(), "  Admin email:    %s\n", green(email))
 	if generatedPassword != "" {
@@ -529,12 +534,13 @@ func printAdminAccess(cmd *cobra.Command, hostname, email, generatedPassword str
 		fmt.Fprintln(cmd.OutOrStdout(), "  Admin password: (admin already existed — this install left it unchanged)")
 		fmt.Fprintln(cmd.OutOrStdout())
 		fmt.Fprintln(cmd.OutOrStdout(), "  If you have lost it, generate a new one with:")
-		fmt.Fprintln(cmd.OutOrStdout(), "    docker run --rm \\")
-		fmt.Fprintln(cmd.OutOrStdout(), "      --network vectis_vectis-data \\")
-		fmt.Fprintln(cmd.OutOrStdout(), "      -v /etc/vectis:/etc/vectis:ro \\")
-		fmt.Fprintln(cmd.OutOrStdout(), "      --entrypoint vectis \\")
-		fmt.Fprintln(cmd.OutOrStdout(), "      ghcr.io/veltara-works/vectis-api:latest \\")
-		fmt.Fprintln(cmd.OutOrStdout(), "      admin reset-password <email>")
+		fmt.Fprintf(cmd.OutOrStdout(), "    sudo vectis admin reset-password %s\n", email)
+	}
+	if webmail {
+		fmt.Fprintln(cmd.OutOrStdout())
+		fmt.Fprintf(cmd.OutOrStdout(), "  Webmail:        %s\n", green(fmt.Sprintf("https://%s/webmail/", hostname)))
+		fmt.Fprintln(cmd.OutOrStdout(), "     For the people with a mailbox: they sign in with their email")
+		fmt.Fprintln(cmd.OutOrStdout(), "     address and the password of the mailbox.")
 	}
 	fmt.Fprintln(cmd.OutOrStdout())
 }

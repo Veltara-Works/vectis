@@ -97,6 +97,8 @@ func runDomainAdd(cmd *cobra.Command, args []string) error {
 		os.Exit(1)
 	}
 
+	domainName = strings.ToLower(domainName)
+
 	pool, secrets, cleanup := connectDB(cmd)
 	defer cleanup()
 

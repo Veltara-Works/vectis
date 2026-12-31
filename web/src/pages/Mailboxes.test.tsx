@@ -118,7 +118,7 @@ describe('MailboxesPage', () => {
     mockApi.listMailboxes
       .mockResolvedValueOnce([])
       .mockResolvedValue([mailbox] as never)
-    mockApi.createMailbox.mockResolvedValue({ id: 'mb1' })
+    mockApi.createMailbox.mockResolvedValue({ id: 'mb1', local_part: 'admin' })
 
     render(<MailboxesPage />)
     const user = userEvent.setup()
@@ -126,7 +126,7 @@ describe('MailboxesPage', () => {
     await waitFor(() => expect(screen.getByText('Add Mailbox')).toBeEnabled())
     await user.click(screen.getByText('Add Mailbox'))
 
-    await user.type(screen.getByPlaceholderText('e.g. john'), 'admin')
+    await user.type(screen.getByPlaceholderText('e.g. john'), 'Admin')
     await user.type(screen.getByPlaceholderText('Min 12 characters, letters + numbers'), 'SecurePass123!')
     await user.click(screen.getByText('Create Mailbox'))
 

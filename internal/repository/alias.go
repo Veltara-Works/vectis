@@ -50,7 +50,7 @@ func (r *AliasRepo) Create(ctx context.Context, input AliasCreate) (*Alias, erro
 	a := &Alias{
 		ID:              types.NewUUIDv7(),
 		DomainID:        input.DomainID,
-		SourceLocalPart: input.SourceLocalPart,
+		SourceLocalPart: NormalizeLocalPart(input.SourceLocalPart),
 		Destination:     input.Destination,
 		Active:          true,
 	}
@@ -86,12 +86,14 @@ func (r *AliasRepo) GetByID(ctx context.Context, id string) (*Alias, error) {
 	return a, nil
 }
 
-// GetBySource fetches an alias by domain_id + source_local_part.
+// GetBySource fetches an alias by domain_id + source_local_part. Like GetByEmail for
+// mailboxes, it ignores capitals and prefers an exact match.
 func (r *AliasRepo) GetBySource(ctx context.Context, domainID, sourceLocalPart string) (*Alias, error) {
 	a := &Alias{}
 	err := r.db.QueryRow(ctx,
 		`SELECT id, domain_id, source_local_part, destination, active, created_at, updated_at
-		 FROM aliases WHERE domain_id = $1 AND source_local_part = $2`, domainID, sourceLocalPart,
+		 FROM aliases WHERE domain_id = $1 AND source_local_part IN ($2::text, LOWER($2::text))
+		 ORDER BY source_local_part = $2::text DESC LIMIT 1`, domainID, sourceLocalPart,
 	).Scan(&a.ID, &a.DomainID, &a.SourceLocalPart, &a.Destination, &a.Active, &a.CreatedAt, &a.UpdatedAt)
 	if err == pgx.ErrNoRows {
 		return nil, nil

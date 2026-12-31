@@ -122,9 +122,20 @@ func runMailboxAdd(cmd *cobra.Command, args []string) error {
 
 	// Check uniqueness.
 	mboxRepo := repository.NewMailboxRepo(pool)
+	localPart = repository.NormalizeLocalPart(localPart)
+	address := localPart + "@" + domain.Name
 	existing, _ := mboxRepo.GetByEmail(ctx, domain.ID, localPart)
 	if existing != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Error: mailbox %s already exists\n", mailboxEmail)
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: mailbox %s already exists\n", address)
+		os.Exit(1)
+	}
+	alias, err := repository.NewAliasRepo(pool).TakingMailOf(ctx, domain, localPart)
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
+		os.Exit(1)
+	}
+	if alias != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s is an alias, so this mailbox would get no mail.\nDelete the alias first, or add %s to the addresses it forwards to.\n", address, address)
 		os.Exit(1)
 	}
 
@@ -157,7 +168,7 @@ func runMailboxAdd(cmd *cobra.Command, args []string) error {
 		out, _ := json.MarshalIndent(mailbox, "", "  ")
 		fmt.Fprintln(cmd.OutOrStdout(), string(out))
 	} else {
-		fmt.Fprintf(cmd.OutOrStdout(), "Mailbox %s created.\n", mailboxEmail)
+		fmt.Fprintf(cmd.OutOrStdout(), "Mailbox %s created.\n", address)
 		fmt.Fprintf(cmd.OutOrStdout(), "  Quota: %d MB\n", mailbox.QuotaMB)
 		if mailbox.DisplayName != nil {
 			fmt.Fprintf(cmd.OutOrStdout(), "  Name:  %s\n", *mailbox.DisplayName)

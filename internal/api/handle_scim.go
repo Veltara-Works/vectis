@@ -115,6 +115,7 @@ func (s *Server) handleSCIMCreateUser(w http.ResponseWriter, r *http.Request) {
 		scim.WriteError(w, http.StatusBadRequest, "invalidValue", "Invalid local part in userName")
 		return
 	}
+	localPart = repository.NormalizeLocalPart(localPart)
 
 	domain, err := s.domains.GetByName(r.Context(), domainName)
 	if err != nil {
@@ -155,6 +156,16 @@ func (s *Server) handleSCIMCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if existing != nil {
 		scim.WriteError(w, http.StatusConflict, "uniqueness", "A user with userName "+req.UserName+" already exists")
+		return
+	}
+	alias, lerr := s.aliases.TakingMailOf(r.Context(), domain, localPart)
+	if lerr != nil {
+		s.logger.Error("scim: alias lookup failed", "error", lerr)
+		scim.WriteError(w, http.StatusInternalServerError, "", "Internal error")
+		return
+	}
+	if alias != nil {
+		scim.WriteError(w, http.StatusConflict, "uniqueness", mailboxWithoutMailMsg(localPart+"@"+domain.Name))
 		return
 	}
 
@@ -279,7 +290,7 @@ func (s *Server) handleSCIMReplaceUser(w http.ResponseWriter, r *http.Request) {
 		domainName = domain.Name
 	}
 	// userName is immutable in Phase 1 — mailboxes have no rename primitive.
-	if req.UserName != "" && req.UserName != m.LocalPart+"@"+domainName {
+	if req.UserName != "" && !strings.EqualFold(req.UserName, m.LocalPart+"@"+domainName) {
 		scim.WriteError(w, http.StatusConflict, "mutability", "Changing userName is not supported in this version")
 		return
 	}

@@ -285,8 +285,19 @@ describe('AdminsPage', () => {
       expect(mockApi.deleteAdmin).toHaveBeenLastCalledWith('42', '123456')
     })
 
+    it('offers the TOTP buttons only for your own account', async () => {
+      actingAdmin(false)
+      const self = { id: 'self', email: 'me@test.com', role: 'super_admin', totp_enabled: false, created_at: '2026-01-01' }
+      mockApi.listAdmins.mockResolvedValue([{ ...other, totp_enabled: true }, self] as never)
+      render(<AdminsPage />)
+      const setup = await screen.findByRole('button', { name: 'Setup TOTP' })
+      expect(setup.closest('tr')).toHaveTextContent('me@test.com')
+      expect(screen.queryByRole('button', { name: 'Disable TOTP' })).not.toBeInTheDocument()
+    })
+
     it('asks for codes as soon as TOTP has been set up on this page', async () => {
       actingAdmin(false)
+      mockApi.listAdmins.mockResolvedValue([other, { ...other, id: 'self', email: 'me@test.com' }] as never)
       mockApi.totpSetup.mockResolvedValue({ provisioning_uri: 'otpauth://totp/test' })
       mockApi.totpVerify.mockResolvedValue(undefined as never)
       const { container } = render(<AdminsPage />)

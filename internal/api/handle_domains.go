@@ -227,6 +227,8 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	req.Name = strings.ToLower(req.Name)
+
 	// Check uniqueness.
 	existing, _ := s.domains.GetByName(r.Context(), req.Name)
 	if existing != nil {

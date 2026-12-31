@@ -94,13 +94,13 @@ export default function MailboxesPage() {
     if (pwErr) { setPasswordError(pwErr); return }
     setPasswordError('')
     try {
-      await api.createMailbox(
+      const created = await api.createMailbox(
         selectedDomain, form.local_part, form.password,
         form.display_name || undefined, parseInt(form.quota_mb) || undefined
       )
       setForm({ local_part: '', password: '', display_name: '', quota_mb: '1024' })
       setShowAdd(false)
-      setSuccess(`Mailbox ${form.local_part}@${domainName} created`)
+      setSuccess(`Mailbox ${created.local_part}@${domainName} created`)
       api.listMailboxes(selectedDomain).then(setMailboxes)
     } catch (err: unknown) {
       setError(extractError(err, 'Failed to create mailbox'))
