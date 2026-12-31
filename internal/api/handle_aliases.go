@@ -78,6 +78,7 @@ func (s *Server) handleCreateAlias(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// source_local_part can be empty string (catch-all), so we don't validate it as required.
+	req.SourceLocalPart = repository.NormalizeLocalPart(req.SourceLocalPart)
 
 	// Check domain exists.
 	domain, err := s.domains.GetByID(r.Context(), req.DomainID)
@@ -134,6 +135,10 @@ func (s *Server) handleCreateAlias(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if !s.aliasLeavesMailbox(w, r, domain, req.SourceLocalPart, req.Destination) {
+		return
+	}
+
 	alias, err := s.aliases.Create(r.Context(), repository.AliasCreate{
 		DomainID:        req.DomainID,
 		SourceLocalPart: req.SourceLocalPart,
@@ -186,7 +191,8 @@ func (s *Server) handleGetAlias(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateAlias(w http.ResponseWriter, r *http.Request) {
 	aliasID := chi.URLParam(r, "aliasID")
 
-	if _, ok := s.requireAliasAccess(w, r, aliasID); !ok {
+	current, ok := s.requireAliasAccess(w, r, aliasID)
+	if !ok {
 		return
 	}
 
@@ -209,6 +215,25 @@ func (s *Server) handleUpdateAlias(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("an alias may fan out to at most %d destinations", maxAliasDestinations))
 			return
 		}
+	}
+
+	domain, err := s.domains.GetByID(r.Context(), current.DomainID)
+	if err != nil || domain == nil {
+		s.logger.Error("get domain failed", "error", err)
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to get domain")
+		return
+	}
+	destination, active := current.Destination, current.Active
+	if req.Destination != nil {
+		destination = *req.Destination
+	}
+	if req.Active != nil {
+		active = *req.Active
+	}
+	// An alias that already takes the mailbox's mail may still be edited.
+	alreadyTakes := current.Active && !repository.DeliversTo(current.Destination, current.SourceLocalPart+"@"+domain.Name)
+	if active && !alreadyTakes && !s.aliasLeavesMailbox(w, r, domain, current.SourceLocalPart, destination) {
+		return
 	}
 
 	alias, err := s.aliases.Update(r.Context(), aliasID, repository.AliasUpdate{

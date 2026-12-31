@@ -14,6 +14,7 @@ vi.mock('../api/client', async () => ({
     orchestratorStatus: vi.fn(),
     verifyStatus: vi.fn(),
     updateStatus: vi.fn(),
+    backupGetSettings: vi.fn(),
   },
 }))
 
@@ -34,6 +35,7 @@ beforeEach(() => {
   mockApi.verifyStatus.mockRejectedValue(new ApiError('FORBIDDEN', 'forbidden', 403))
   // Same for the update check (super_admin only).
   mockApi.updateStatus.mockRejectedValue(new ApiError('FORBIDDEN', 'forbidden', 403))
+  mockApi.backupGetSettings.mockRejectedValue(new ApiError('FORBIDDEN', 'forbidden', 403))
 })
 
 describe('DashboardPage', () => {

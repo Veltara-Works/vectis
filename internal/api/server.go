@@ -1209,6 +1209,7 @@ func (s *Server) buildRouter() chi.Router {
 				// Reads — all roles (scope already enforced by the choke point).
 				r.Get("/", s.handleGetDomain)
 				r.Get("/dkim", s.handleGetDKIM)
+				r.Get("/dns", s.handleGetDNSRecords)
 				r.Get("/deliverability", s.handleDeliverability)
 
 				// Mutations — admin and super_admin only.

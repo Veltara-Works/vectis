@@ -143,6 +143,8 @@ type adminProfile struct {
 	// only because it returns sensitive subscription identifiers.
 	Tier     string   `json:"tier"`
 	Features []string `json:"features"`
+	// WebmailURL is empty when webmail is switched off in config.yaml.
+	WebmailURL string `json:"webmail_url,omitempty"`
 }
 
 type totpSetupResponse struct {
@@ -544,6 +546,10 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tier, features := s.currentTierAndFeatures(r.Context())
+	webmail := ""
+	if s.cfg != nil && s.cfg.Webmail.Enabled {
+		webmail = "https://" + s.hostname + "/webmail/"
+	}
 	respond(w, r, http.StatusOK, adminProfile{
 		ID:           admin.ID,
 		Email:        admin.Email,
@@ -554,6 +560,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		LastLoginAt:  admin.LastLoginAt,
 		Tier:         tier,
 		Features:     features,
+		WebmailURL:   webmail,
 	})
 }
 

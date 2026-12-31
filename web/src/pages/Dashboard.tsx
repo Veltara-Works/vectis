@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { Link } from 'react-router'
 import { api, ApiError, type Health, type UpdateStatus, type VerifyStatus } from '../api/client.ts'
+import BackupNotice from '../components/BackupNotice.tsx'
 import CertNotice from '../components/CertNotice.tsx'
 import VerifyStatusCard from '../components/VerifyStatusCard.tsx'
 import { extractError } from '../lib/errors.ts'
@@ -103,6 +104,7 @@ export default function DashboardPage() {
       )}
 
       <CertNotice tls={health?.tls} />
+      <BackupNotice />
 
       {updates?.enabled && updates.last.update_available && updates.last.latest && (
         <div className="alert alert-info" role="status" style={{ marginBottom: '0.75rem' }}>

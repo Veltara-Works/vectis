@@ -116,6 +116,7 @@ An admin with TOTP enabled needs a code to sign in and to remove TOTP. The steps
 | GET | /api/v1/domains | List domains | session (domain_admin scoped in handler) |
 | GET | /api/v1/domains/{domainID} | Get domain details | session |
 | GET | /api/v1/domains/{domainID}/dkim | DKIM public key as DNS TXT record | session |
+| GET | /api/v1/domains/{domainID}/dns | The DNS records to publish for the domain: `server` (this server's hostname) and `records`, each with `id` (`mx`, `spf`, `dkim`, `dmarc`, `verification`, `server_spf`), `type`, `name`, `value`, `priority` (MX) and `required`. `verification` only until the domain is verified, `dkim` only once it has a key | session |
 | GET | /api/v1/domains/{domainID}/deliverability | Run SPF/DKIM/DMARC/PTR/TLS checks | session |
 | POST | /api/v1/domains | Create domain (triggers DKIM keygen) | admin+ |
 | PATCH | /api/v1/domains/{domainID} | Update domain settings | admin+ |
@@ -158,7 +159,7 @@ Spam-list field-level extensions to `PATCH /domains/{domainID}` (`spam_threshold
 | Method | Endpoint | Purpose | Auth |
 |--------|----------|---------|------|
 | GET | /api/v1/mailboxes | List mailboxes | session (domain_admin scoped) |
-| POST | /api/v1/mailboxes | Create mailbox (Argon2id password hash) | session |
+| POST | /api/v1/mailboxes | Create mailbox (Argon2id password hash). 409 `ALIAS_EXISTS` if an active alias with the same address would take its mail; the same when PATCH switches a mailbox on again | session |
 | GET | /api/v1/mailboxes/{mailboxID} | Get mailbox details | session |
 | PATCH | /api/v1/mailboxes/{mailboxID} | Update mailbox (quota / password / display / active). Passwords have 8 to 128 characters, as when creating one (400 `WEAK_PASSWORD`) | session |
 | DELETE | /api/v1/mailboxes/{mailboxID} | Delete mailbox (`X-Confirm-Delete: true`) | session |
@@ -199,10 +200,12 @@ Spam-list field-level extensions to `PATCH /domains/{domainID}` (`spam_threshold
 | Method | Endpoint | Purpose | Auth |
 |--------|----------|---------|------|
 | GET | /api/v1/aliases | List aliases | session (domain_admin scoped) |
-| POST | /api/v1/aliases | Create alias | session |
+| POST | /api/v1/aliases | Create alias. 409 `MAILBOX_EXISTS` if it would take all mail of an active mailbox with the same address, i.e. if that address isn't among its destinations; the same for a PATCH that causes this | session |
 | GET | /api/v1/aliases/{aliasID} | Get alias details | session |
 | PATCH | /api/v1/aliases/{aliasID} | Update alias destination(s) / active | session |
 | DELETE | /api/v1/aliases/{aliasID} | Delete alias | session |
+
+Domains, mailboxes and aliases are stored in lower case, whatever the request says, because Postfix and Dovecot look them up that way. Names with capitals from before v0.1.74 are changed when the API starts, unless the lower-case name exists already or an alias would take a mailbox's mail.
 
 - `source_local_part` may be the empty string for catch-all aliases
 - `destination` may be a single address or comma-separated list

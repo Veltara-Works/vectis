@@ -33,6 +33,7 @@ interface AdminProfile {
   totp_enabled: boolean
   tier: 'free' | 'pro' | 'enterprise'
   features: string[]
+  webmail_url?: string
 }
 
 const defaultFaviconDataURI =
@@ -143,6 +144,11 @@ export default function App() {
             {n.label}
           </Link>
         ))}
+        {admin?.webmail_url && (
+          <a href={admin.webmail_url} target="_blank" rel="noopener noreferrer" onClick={drawer.close}>
+            Webmail <span aria-hidden="true">{'\u2197'}</span><span className="sr-only"> (opens in a new tab)</span>
+          </a>
+        )}
       </nav>
       <div className="main-wrap" ref={drawer.backgroundRef}>
         <header className="topbar">
@@ -167,7 +173,7 @@ export default function App() {
           {isAdminOrAbove && <StarterLimitNotice canUpgrade={isSuperAdmin} />}
           <Routes>
             <Route path="/admin" element={<DashboardPage />} />
-            <Route path="/admin/setup" element={<SetupWizardPage />} />
+            <Route path="/admin/setup" element={<SetupWizardPage webmailURL={admin?.webmail_url} />} />
             <Route path="/admin/domains" element={<DomainsPage features={admin?.features ?? []} />} />
             <Route path="/admin/domains/:domainID/spam-lists" element={<SpamListsPage features={admin?.features ?? []} />} />
             <Route path="/admin/mailboxes" element={<MailboxesPage />} />

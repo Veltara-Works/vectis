@@ -76,7 +76,7 @@ func (r *MailboxRepo) Create(ctx context.Context, input MailboxCreate) (*Mailbox
 	m := &Mailbox{
 		ID:           types.NewUUIDv7(),
 		DomainID:     input.DomainID,
-		LocalPart:    input.LocalPart,
+		LocalPart:    NormalizeLocalPart(input.LocalPart),
 		PasswordHash: input.PasswordHash,
 		DisplayName:  input.DisplayName,
 		QuotaMB:      1024,
@@ -116,11 +116,13 @@ func (r *MailboxRepo) GetByID(ctx context.Context, id string) (*Mailbox, error) 
 	return m, nil
 }
 
-// GetByEmail fetches a mailbox by local_part + domain_id.
+// GetByEmail fetches a mailbox by local_part + domain_id. Capitals don't matter; an
+// exact match comes first, for the rare old name that couldn't be stored in lower case.
 func (r *MailboxRepo) GetByEmail(ctx context.Context, domainID, localPart string) (*Mailbox, error) {
 	m := &Mailbox{}
 	err := scanMailbox(r.db.QueryRow(ctx,
-		`SELECT `+mailboxColumns+` FROM mailboxes WHERE domain_id = $1 AND local_part = $2`, domainID, localPart), m)
+		`SELECT `+mailboxColumns+` FROM mailboxes WHERE domain_id = $1 AND local_part IN ($2::text, LOWER($2::text))
+		 ORDER BY local_part = $2::text DESC LIMIT 1`, domainID, localPart), m)
 	if err == pgx.ErrNoRows {
 		return nil, nil
 	}
@@ -131,12 +133,11 @@ func (r *MailboxRepo) GetByEmail(ctx context.Context, domainID, localPart string
 }
 
 // GetByEmailFold is a case-insensitive variant of GetByEmail used only by DSAR
-// resolution. A mailbox provisioned with a mixed-case local part (e.g.
-// John.Doe) must still resolve for an erasure/export issued against the
+// resolution. A mailbox still stored with a mixed-case local part (e.g.
+// John.Doe) must resolve for an erasure/export issued against the
 // canonical lowercase address (audit U-1 / G-M1), or Art.17 erase / Art.15
-// export would 404 and silently do nothing. Normal delivery/auth/provisioning
-// paths keep the exact-match GetByEmail — this stays DSAR-scoped so it can't
-// change who mail is delivered to or who may authenticate. If two mailboxes
+// export would 404 and silently do nothing. Everything else uses GetByEmail,
+// which never answers with a name stored in capitals that wasn't asked for. If two mailboxes
 // differ only by local-part case (possible: the unique index is on the verbatim
 // value), the lexically-first is returned deterministically.
 func (r *MailboxRepo) GetByEmailFold(ctx context.Context, domainID, localPart string) (*Mailbox, error) {

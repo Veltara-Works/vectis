@@ -1,5 +1,6 @@
 import { useState, useEffect, FormEvent } from 'react'
-import { api } from '../api/client.ts'
+import { api, type DNSRecord } from '../api/client.ts'
+import BackupNotice from '../components/BackupNotice.tsx'
 import { extractError } from '../lib/errors.ts'
 
 interface Domain {
@@ -12,7 +13,6 @@ interface Mailbox {
   display_name?: string; quota_mb: number; active: boolean; created_at: string;
 }
 
-interface DkimRecord { dns_name: string; dns_value: string; selector: string }
 interface Check { name: string; status: string; value?: string; hint?: string }
 
 const STEPS = [
@@ -23,7 +23,12 @@ const STEPS = [
   { num: 5, title: 'Deliverability', desc: 'Check your email configuration' },
 ]
 
-export default function SetupWizard() {
+const recordTitles: Record<DNSRecord['id'], string> = {
+  mx: 'MX Record', spf: 'SPF Record', dkim: 'DKIM Record', dmarc: 'DMARC Record',
+  verification: 'Verification TXT Record', server_spf: 'Server SPF Record',
+}
+
+export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
   const [step, setStep] = useState(1)
   const [domains, setDomains] = useState<Domain[]>([])
   const [mailboxes, setMailboxes] = useState<Mailbox[]>([])
@@ -36,7 +41,8 @@ export default function SetupWizard() {
   const [createdDomain, setCreatedDomain] = useState<Domain | null>(null)
 
   // Step 2 — DNS records
-  const [dkim, setDkim] = useState<DkimRecord | null>(null)
+  const [records, setRecords] = useState<DNSRecord[]>([])
+  const [recordsFailed, setRecordsFailed] = useState(false)
 
   // Step 3 — verification
   const [verifying, setVerifying] = useState(false)
@@ -52,16 +58,25 @@ export default function SetupWizard() {
   const [checks, setChecks] = useState<Check[]>([])
   const [checkLoading, setCheckLoading] = useState(false)
 
-  // Server hostname (for the "Connect your device" panel) — fetched once
-  // from /config so the IMAP/SMTP host is the actual server FQDN, not a
-  // guess based on the mail-domain name.
+  // Server hostname for the "Connect Your Mail App" panel: the server's real
+  // name, not a guess based on the mail domain.
   const [serverHost, setServerHost] = useState('')
 
   // Load existing state to determine starting step
   useEffect(() => {
     loadState()
-    api.getConfig().then(c => setServerHost(c.config.hostname)).catch(() => {})
   }, [])
+
+  const loadRecords = async (domainId: string) => {
+    setRecordsFailed(false)
+    try {
+      const dns = await api.dnsRecords(domainId)
+      setRecords(dns.records)
+      setServerHost(dns.server)
+    } catch {
+      setRecordsFailed(true)
+    }
+  }
 
   const loadState = async () => {
     setLoading(true)
@@ -73,11 +88,7 @@ export default function SetupWizard() {
         const domain = allDomains[0]
         setCreatedDomain(domain as Domain)
 
-        // Load DKIM for DNS step
-        try {
-          const dkimData = await api.getDKIM(domain.id)
-          setDkim(dkimData)
-        } catch { /* DKIM not yet available */ }
+        await loadRecords(domain.id)
 
         if (domain.verification_status === 'verified') {
           // Check for mailboxes
@@ -114,11 +125,7 @@ export default function SetupWizard() {
       setCreatedDomain(domain as Domain)
       setDomains(allDomains || [])
 
-      // Load DKIM
-      try {
-        const dkimData = await api.getDKIM(result.domain.id)
-        setDkim(dkimData)
-      } catch { /* */ }
+      await loadRecords(result.domain.id)
 
       setSuccess(`Domain ${result.domain.name} created`)
       setStep(2)
@@ -187,11 +194,11 @@ export default function SetupWizard() {
     if (pwErr) { setPasswordError(pwErr); return }
     setPasswordError('')
     try {
-      await api.createMailbox(
+      const created = await api.createMailbox(
         activeDomain.id, mbForm.local_part, mbForm.password,
         mbForm.display_name || undefined, parseInt(mbForm.quota_mb) || undefined
       )
-      setSuccess(`Mailbox ${mbForm.local_part}@${activeDomain.name} created`)
+      setSuccess(`Mailbox ${created.local_part}@${activeDomain.name} created`)
       const mbs = await api.listMailboxes(activeDomain.id)
       setMailboxes(mbs || [])
       setStep(5)
@@ -298,122 +305,49 @@ export default function SetupWizard() {
             </p>
             <p className="text-muted mb-1" style={{ fontSize: '0.9em' }}>
               Not sure where to go? Check your registrar's dashboard for a
-              "DNS" or "Nameservers" section. If the nameservers read
+              "DNS" or "Nameservers" section. If the nameservers read{' '}
               <code>*.ns.cloudflare.com</code>, your DNS lives at Cloudflare.
             </p>
           </div>
 
-          <div className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>MX Record</strong>
-              <span className="badge badge-warning">required</span>
-            </div>
-            <table style={{ marginTop: '0.5rem' }}>
-              <tbody>
-                <tr><td className="text-muted" style={{ width: '80px' }}>Type</td><td className="mono">MX</td></tr>
-                <tr><td className="text-muted">Name</td><td className="mono">{activeDomain.name}</td></tr>
-                <tr><td className="text-muted">Value</td><td className="mono">mail.{activeDomain.name}</td></tr>
-                <tr><td className="text-muted">Priority</td><td className="mono">10</td></tr>
-              </tbody>
-            </table>
-            <button className="btn btn-sm mt-1" onClick={() => copyToClipboard(`mail.${activeDomain.name}`, 'mx')}>
-              {copied === 'mx' ? 'Copied!' : 'Copy Value'}
-            </button>
-          </div>
-
-          <div className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>SPF Record</strong>
-              <span className="badge badge-warning">required</span>
-            </div>
-            <table style={{ marginTop: '0.5rem' }}>
-              <tbody>
-                <tr><td className="text-muted" style={{ width: '80px' }}>Type</td><td className="mono">TXT</td></tr>
-                <tr><td className="text-muted">Name</td><td className="mono">{activeDomain.name}</td></tr>
-                <tr><td className="text-muted">Value</td><td className="mono" style={{ wordBreak: 'break-all' }}>v=spf1 mx a ~all</td></tr>
-              </tbody>
-            </table>
-            <button className="btn btn-sm mt-1" onClick={() => copyToClipboard('v=spf1 mx a ~all', 'spf')}>
-              {copied === 'spf' ? 'Copied!' : 'Copy Value'}
-            </button>
-          </div>
-
-          {dkim && (
-            <div className="card">
+          {records.map(rec => (
+            <div className="card" key={rec.id}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <strong>DKIM Record</strong>
-                <span className="badge badge-warning">required</span>
+                <strong>{recordTitles[rec.id]}</strong>
+                <span className={`badge ${rec.required ? 'badge-warning' : 'badge-success'}`}>{rec.required ? 'required' : 'recommended'}</span>
               </div>
+              {rec.id === 'server_spf' && (
+                <p className="text-muted" style={{ fontSize: '0.85rem', margin: '0.5rem 0 0' }}>
+                  Lets password reset and alert emails from this server reach other mail providers.
+                  Add it where the DNS for <strong>{rec.name}</strong> is managed. You only need it once per server.
+                  If that name already has an SPF record, add <code>a</code> to it instead of creating a second one.
+                </p>
+              )}
+              {rec.id === 'dmarc' && (
+                <p className="text-muted" style={{ fontSize: '0.85rem', margin: '0.5rem 0 0' }}>
+                  Other mail providers send reports to <strong>dmarc@{activeDomain.name}</strong>. If you want to read them,
+                  create a mailbox or an alias with that address.
+                </p>
+              )}
               <table style={{ marginTop: '0.5rem' }}>
                 <tbody>
-                  <tr><td className="text-muted" style={{ width: '80px' }}>Type</td><td className="mono">TXT</td></tr>
-                  <tr><td className="text-muted">Name</td><td className="mono" style={{ wordBreak: 'break-all' }}>{dkim.dns_name}</td></tr>
-                  <tr><td className="text-muted">Value</td><td className="mono" style={{ wordBreak: 'break-all' }}>{dkim.dns_value}</td></tr>
+                  <tr><td className="text-muted" style={{ width: '80px' }}>Type</td><td className="mono">{rec.type}</td></tr>
+                  <tr><td className="text-muted">Name</td><td className="mono" style={{ wordBreak: 'break-all' }}>{rec.name}</td></tr>
+                  <tr><td className="text-muted">Value</td><td className="mono" style={{ wordBreak: 'break-all' }}>{rec.value}</td></tr>
+                  {rec.priority !== undefined && <tr><td className="text-muted">Priority</td><td className="mono">{rec.priority}</td></tr>}
                 </tbody>
               </table>
-              <button className="btn btn-sm mt-1" onClick={() => copyToClipboard(dkim.dns_value, 'dkim')}>
-                {copied === 'dkim' ? 'Copied!' : 'Copy Value'}
+              <button className="btn btn-sm mt-1" onClick={() => copyToClipboard(rec.value, rec.id)}>
+                {copied === rec.id ? 'Copied!' : 'Copy Value'}
               </button>
             </div>
-          )}
-
-          {serverHost && serverHost !== activeDomain.name && (
-            <div className="card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <strong>Server SPF Record</strong>
-                <span className="badge badge-success">recommended</span>
-              </div>
-              <p className="text-muted" style={{ fontSize: '0.85rem', margin: '0.5rem 0 0' }}>
-                Lets password reset and alert emails from this server reach other mail providers.
-                Add it where the DNS for <strong>{serverHost}</strong> is managed. You only need it once per server.
-                If that name already has an SPF record, add <code>a</code> to it instead of creating a second one.
-              </p>
-              <table style={{ marginTop: '0.5rem' }}>
-                <tbody>
-                  <tr><td className="text-muted" style={{ width: '80px' }}>Type</td><td className="mono">TXT</td></tr>
-                  <tr><td className="text-muted">Name</td><td className="mono">{serverHost}</td></tr>
-                  <tr><td className="text-muted">Value</td><td className="mono" style={{ wordBreak: 'break-all' }}>v=spf1 a -all</td></tr>
-                </tbody>
-              </table>
-              <button className="btn btn-sm mt-1" onClick={() => copyToClipboard('v=spf1 a -all', 'host-spf')}>
-                {copied === 'host-spf' ? 'Copied!' : 'Copy Value'}
-              </button>
+          ))}
+          {recordsFailed && (
+            <div className="alert alert-error">
+              The records could not be loaded.{' '}
+              <button className="btn btn-sm" onClick={() => loadRecords(activeDomain.id)}>Try again</button>
             </div>
           )}
-
-          <div className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>DMARC Record</strong>
-              <span className="badge badge-success">recommended</span>
-            </div>
-            <table style={{ marginTop: '0.5rem' }}>
-              <tbody>
-                <tr><td className="text-muted" style={{ width: '80px' }}>Type</td><td className="mono">TXT</td></tr>
-                <tr><td className="text-muted">Name</td><td className="mono">_dmarc.{activeDomain.name}</td></tr>
-                <tr><td className="text-muted">Value</td><td className="mono" style={{ wordBreak: 'break-all' }}>v=DMARC1; p=quarantine; rua=mailto:postmaster@{activeDomain.name}</td></tr>
-              </tbody>
-            </table>
-            <button className="btn btn-sm mt-1" onClick={() => copyToClipboard(`v=DMARC1; p=quarantine; rua=mailto:postmaster@${activeDomain.name}`, 'dmarc')}>
-              {copied === 'dmarc' ? 'Copied!' : 'Copy Value'}
-            </button>
-          </div>
-
-          <div className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>Verification TXT Record</strong>
-              <span className="badge badge-warning">required</span>
-            </div>
-            <table style={{ marginTop: '0.5rem' }}>
-              <tbody>
-                <tr><td className="text-muted" style={{ width: '80px' }}>Type</td><td className="mono">TXT</td></tr>
-                <tr><td className="text-muted">Name</td><td className="mono">{activeDomain.name}</td></tr>
-                <tr><td className="text-muted">Value</td><td className="mono" style={{ wordBreak: 'break-all' }}>{activeDomain.verification_token}</td></tr>
-              </tbody>
-            </table>
-            <button className="btn btn-sm mt-1" onClick={() => copyToClipboard(activeDomain.verification_token || '', 'verify')}>
-              {copied === 'verify' ? 'Copied!' : 'Copy Value'}
-            </button>
-          </div>
 
           <p className="text-muted" style={{ fontSize: '0.85rem', marginBottom: '1rem' }}>
             DNS changes can take up to 24 hours to propagate. You can proceed to verification once your records are in place.
@@ -586,6 +520,12 @@ export default function SetupWizard() {
                       <td className="text-muted">Authentication</td>
                       <td>Required for IMAP, POP3, and SMTP.</td>
                     </tr>
+                    {webmailURL && (
+                      <tr>
+                        <td className="text-muted">Webmail</td>
+                        <td><a className="mono" href={webmailURL} target="_blank" rel="noopener noreferrer">{webmailURL}<span className="sr-only"> (opens in a new tab)</span></a></td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
                 <button className="btn btn-sm mt-1" onClick={() => copyToClipboard(
@@ -601,6 +541,8 @@ export default function SetupWizard() {
               </p>
             </div>
           )}
+
+          <BackupNotice />
 
           {allPassed && (
             <div className="card" style={{ borderColor: 'var(--success)' }}>

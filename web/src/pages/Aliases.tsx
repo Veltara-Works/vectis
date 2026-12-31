@@ -37,8 +37,8 @@ export default function AliasesPage() {
     e.preventDefault()
     setError(''); setSuccess('')
     try {
-      await api.createAlias(selectedDomain, form.source_local_part, form.destination)
-      const source = form.source_local_part || '*'
+      const created = await api.createAlias(selectedDomain, form.source_local_part, form.destination)
+      const source = created.source_local_part || '*'
       setForm({ source_local_part: '', destination: '' })
       setShowAdd(false)
       setSuccess(`Alias ${source}@${domainName} created`)
@@ -94,7 +94,7 @@ export default function AliasesPage() {
               <label>Forward To</label>
               <input value={form.destination} onChange={e => setForm({ ...form, destination: e.target.value })}
                 placeholder="e.g. john@example.com" required />
-              <small className="text-muted">The real mailbox that receives the mail</small>
+              <small className="text-muted">The address that receives the mail. Separate several with commas.</small>
             </div>
             <button className="btn" type="submit">Create Alias</button>
           </form>

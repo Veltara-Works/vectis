@@ -207,6 +207,16 @@ export interface WarmupEntry {
   active: boolean
 }
 
+// A DNS record that the owner of a domain has to publish.
+export interface DNSRecord {
+  id: 'mx' | 'spf' | 'dkim' | 'dmarc' | 'verification' | 'server_spf'
+  type: string
+  name: string
+  value: string
+  priority?: number
+  required: boolean
+}
+
 export const api = {
   // Auth
   login: (email: string, password: string, totp_session?: string, totp_code?: string) =>
@@ -220,7 +230,7 @@ export const api = {
     request<{ message: string }>('POST', '/auth/reset-request', { email }),
   resetPassword: (token: string, new_password: string) =>
     request<{ message: string }>('POST', '/auth/reset-password', { token, new_password }),
-  me: () => request<{ id: string; email: string; role: string; totp_enabled: boolean; oidc_provider?: string; saml_provider?: string; tier: 'free' | 'pro' | 'enterprise'; features: string[] }>('GET', '/auth/me'),
+  me: () => request<{ id: string; email: string; role: string; totp_enabled: boolean; oidc_provider?: string; saml_provider?: string; tier: 'free' | 'pro' | 'enterprise'; features: string[]; webmail_url?: string }>('GET', '/auth/me'),
   oidcProviders: () => request<{ providers: string[] }>('GET', '/auth/oidc/providers').then(r => r.providers),
   oidcDisconnect: () => request<{ message: string }>('DELETE', '/auth/oidc/disconnect'),
   // SAML 2.0 SSO (Enterprise — saml_sso feature). The providers endpoint
@@ -302,6 +312,8 @@ export const api = {
     request<{ dns_name: string; dns_value: string; selector: string }>('GET', `/domains/${id}/dkim`),
   generateDKIM: (id: string) =>
     request<{ dns_name: string; dns_value: string; selector: string }>('POST', `/domains/${id}/dkim/generate`),
+  dnsRecords: (id: string) =>
+    request<{ domain: string; server: string; records: DNSRecord[] }>('GET', `/domains/${id}/dns`),
   deliverability: (id: string) =>
     request<{ domain: string; checks: Array<{ name: string; status: string; value?: string; hint?: string }> }>('GET', `/domains/${id}/deliverability`),
   verifyDomain: (id: string) =>
@@ -315,7 +327,7 @@ export const api = {
       send_suspended?: boolean; send_suspended_reason?: string
     }>>('GET', `/mailboxes?domain_id=${domainId}`),
   createMailbox: (domain_id: string, local_part: string, password: string, display_name?: string, quota_mb?: number) =>
-    request<{ id: string }>('POST', '/mailboxes', { domain_id, local_part, password, display_name, quota_mb }),
+    request<{ id: string; local_part: string }>('POST', '/mailboxes', { domain_id, local_part, password, display_name, quota_mb }),
   updateMailbox: (id: string, updates: { password?: string; display_name?: string; quota_mb?: number; active?: boolean }) =>
     request<{ id: string }>('PATCH', `/mailboxes/${id}`, updates),
   deleteMailbox: (id: string) =>
@@ -335,7 +347,7 @@ export const api = {
       destination: string; active: boolean; created_at: string
     }>>('GET', `/aliases?domain_id=${domainId}`),
   createAlias: (domain_id: string, source_local_part: string, destination: string) =>
-    request<{ id: string }>('POST', '/aliases', { domain_id, source_local_part, destination }),
+    request<{ id: string; source_local_part: string }>('POST', '/aliases', { domain_id, source_local_part, destination }),
   deleteAlias: (id: string) => request<void>('DELETE', `/aliases/${id}`),
 
   // Config

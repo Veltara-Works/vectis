@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render as renderPlain, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router'
 import SetupWizard from './SetupWizard'
 
 vi.mock('../api/client', () => ({
@@ -8,20 +9,35 @@ vi.mock('../api/client', () => ({
     listDomains: vi.fn(),
     listMailboxes: vi.fn(),
     createDomain: vi.fn(),
-    getDKIM: vi.fn(),
+    dnsRecords: vi.fn(),
+    backupGetSettings: vi.fn(),
     verifyDomain: vi.fn(),
     createMailbox: vi.fn(),
     deliverability: vi.fn(),
-    getConfig: vi.fn(),
   },
 }))
 
 import { api } from '../api/client'
 const mockApi = vi.mocked(api)
 
+const render = (ui: React.ReactElement) => renderPlain(<MemoryRouter>{ui}</MemoryRouter>)
+
+const dns: Awaited<ReturnType<typeof api.dnsRecords>> = {
+  domain: 'test.com', server: 'box7.example.net',
+  records: [
+    { id: 'mx', type: 'MX', name: 'test.com', value: 'box7.example.net', priority: 10, required: true },
+    { id: 'spf', type: 'TXT', name: 'test.com', value: 'v=spf1 mx a -all', required: true },
+    { id: 'dkim', type: 'TXT', name: 'vectis._domainkey.test.com', value: 'v=DKIM1; k=rsa; p=abc', required: true },
+    { id: 'dmarc', type: 'TXT', name: '_dmarc.test.com', value: 'v=DMARC1; p=quarantine; rua=mailto:dmarc@test.com; fo=1', required: false },
+    { id: 'verification', type: 'TXT', name: 'test.com', value: 'tok123', required: true },
+    { id: 'server_spf', type: 'TXT', name: 'box7.example.net', value: 'v=spf1 a -all', required: false },
+  ],
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
-  mockApi.getConfig.mockResolvedValue({ config: { hostname: 'mail.example.com' } })
+  mockApi.dnsRecords.mockResolvedValue(dns)
+  mockApi.backupGetSettings.mockResolvedValue({ enabled: false, schedule: '0 2 * * *', timezone: '', retain_days: 30, from_db: false })
 })
 
 describe('SetupWizard', () => {
@@ -54,7 +70,6 @@ describe('SetupWizard', () => {
       domain: { id: '1', name: 'test.com' },
       dkim: { dns_name: 'vectis._domainkey.test.com', dns_value: 'v=DKIM1; k=rsa; p=...' },
     })
-    mockApi.getDKIM.mockResolvedValue({ dns_name: 'vectis._domainkey.test.com', dns_value: 'v=DKIM1; k=rsa; p=...', selector: 'vectis' })
 
     render(<SetupWizard />)
 
@@ -69,16 +84,30 @@ describe('SetupWizard', () => {
       expect(screen.getByText('MX Record')).toBeInTheDocument()
       expect(screen.getByText('SPF Record')).toBeInTheDocument()
     })
+    // The records are the server's, the same as on the Deliverability page.
+    for (const r of dns.records) expect(screen.getAllByText(r.value)[0]).toBeInTheDocument()
+    expect(screen.queryByText('mail.test.com')).not.toBeInTheDocument()
     // The server's own hostname needs SPF too, for system emails (#377).
     expect(screen.getByText('Server SPF Record')).toBeInTheDocument()
-    expect(screen.getByText('v=spf1 a -all')).toBeInTheDocument()
+  })
+
+  it('says so when the records cannot be loaded, and tries again', async () => {
+    mockApi.listDomains.mockResolvedValue([
+      { id: '1', name: 'test.com', active: true, dkim_enabled: true, dkim_selector: 'vectis', verification_status: 'pending', created_at: '2026-01-01', spam_threshold: 5 },
+    ] as never)
+    mockApi.dnsRecords.mockRejectedValueOnce(new Error('down'))
+    render(<SetupWizard />)
+    const user = userEvent.setup()
+    await user.click(await screen.findByText('Back to DNS Records'))
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('MX Record')).toBeInTheDocument()
+    expect(screen.queryByText(/could not be loaded/)).not.toBeInTheDocument()
   })
 
   it('resumes at step 3 when domain exists but is unverified', async () => {
     mockApi.listDomains.mockResolvedValue([
       { id: '1', name: 'test.com', active: true, dkim_enabled: true, dkim_selector: 'vectis', verification_status: 'pending', verification_token: 'tok123', created_at: '2026-01-01', spam_threshold: 5 },
     ] as never)
-    mockApi.getDKIM.mockResolvedValue({ dns_name: 'vectis._domainkey.test.com', dns_value: 'v=DKIM1', selector: 'vectis' })
 
     render(<SetupWizard />)
 
@@ -92,7 +121,6 @@ describe('SetupWizard', () => {
     mockApi.listDomains.mockResolvedValue([
       { id: '1', name: 'test.com', active: true, dkim_enabled: true, dkim_selector: 'vectis', verification_status: 'verified', created_at: '2026-01-01', spam_threshold: 5 },
     ] as never)
-    mockApi.getDKIM.mockResolvedValue({ dns_name: 'vectis._domainkey.test.com', dns_value: 'v=DKIM1', selector: 'vectis' })
     mockApi.listMailboxes.mockResolvedValue([])
 
     render(<SetupWizard />)
@@ -106,7 +134,6 @@ describe('SetupWizard', () => {
     mockApi.listDomains.mockResolvedValue([
       { id: '1', name: 'test.com', active: true, dkim_enabled: true, dkim_selector: 'vectis', verification_status: 'verified', created_at: '2026-01-01', spam_threshold: 5 },
     ] as never)
-    mockApi.getDKIM.mockResolvedValue({ dns_name: 'vectis._domainkey.test.com', dns_value: 'v=DKIM1', selector: 'vectis' })
     mockApi.listMailboxes.mockResolvedValue([
       { id: 'mb1', domain_id: '1', local_part: 'admin', quota_mb: 1024, active: true, created_at: '2026-01-01' },
     ] as never)
@@ -127,7 +154,6 @@ describe('SetupWizard', () => {
     mockApi.listDomains.mockResolvedValue([
       { id: '1', name: 'test.com', active: true, dkim_enabled: true, dkim_selector: 'vectis', verification_status: 'verified', created_at: '2026-01-01', spam_threshold: 5 },
     ] as never)
-    mockApi.getDKIM.mockResolvedValue({ dns_name: 'vectis._domainkey.test.com', dns_value: 'v=DKIM1', selector: 'vectis' })
     mockApi.listMailboxes.mockResolvedValue([
       { id: 'mb1', domain_id: '1', local_part: 'admin', quota_mb: 1024, active: true, created_at: '2026-01-01' },
     ] as never)
@@ -138,9 +164,11 @@ describe('SetupWizard', () => {
       { name: 'dmarc', status: 'pass' },
     ] })
 
-    render(<SetupWizard />)
+    render(<SetupWizard webmailURL="https://box7.example.net/webmail/" />)
 
     await waitFor(() => {
+      expect(screen.getByRole('link', { name: /webmail/ })).toHaveAttribute('href', 'https://box7.example.net/webmail/')
+      expect(screen.getByRole('button', { name: 'Turn on daily backups' })).toBeInTheDocument()
       expect(screen.getByText('Setup Complete!')).toBeInTheDocument()
       expect(screen.getByText('4/4 checks passed')).toBeInTheDocument()
     })

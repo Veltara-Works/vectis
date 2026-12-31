@@ -57,19 +57,19 @@ describe('AliasesPage', () => {
     mockApi.listAliases
       .mockResolvedValueOnce([])
       .mockResolvedValue([{ id: 'a1', domain_id: '1', source_local_part: 'support', destination: 'admin@test.com', active: true, created_at: '2026-01-01' }] as never)
-    mockApi.createAlias.mockResolvedValue({ id: 'a1' })
+    mockApi.createAlias.mockResolvedValue({ id: 'a1', source_local_part: 'support' })
 
     render(<AliasesPage />)
     const user = userEvent.setup()
 
     await waitFor(() => expect(screen.getByText('Add Alias')).toBeEnabled())
     await user.click(screen.getByText('Add Alias'))
-    await user.type(screen.getByPlaceholderText('e.g. info'), 'support')
+    await user.type(screen.getByPlaceholderText('e.g. info'), 'Support')
     await user.type(screen.getByPlaceholderText('e.g. john@example.com'), 'admin@test.com')
     await user.click(screen.getByText('Create Alias'))
 
     await waitFor(() => {
-      expect(screen.getByText(/Alias.*created/)).toBeInTheDocument()
+      expect(screen.getByText('Alias support@test.com created')).toBeInTheDocument()
     })
   })
 })

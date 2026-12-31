@@ -474,9 +474,9 @@ Check deliverability: vectis domain check example.com
 |----------|-------|
 | **Input** | `--email user@example.com` and `--password` (both required; the password has 8 to 128 characters). Optional: `--quota 2048`, `--display-name "User Name"` |
 | **Output** | Mailbox created confirmation |
-| **Side effects** | Inserts mailbox in Postgres |
+| **Side effects** | Inserts mailbox in Postgres; capitals in the address are stored in lower case |
 | **Exit code 0** | Mailbox added |
-| **Exit code 1** | Error (domain not found, mailbox exists) |
+| **Exit code 1** | Error (domain not found, mailbox exists, or an alias with this address would take its mail) |
 | **Exit code 2** | `--email` or `--password` missing, malformed, or the password is too short or too long |
 
 ---
@@ -498,7 +498,7 @@ Lets a mailbox send again after `vectis mailbox suspend-send` or an automatic su
 
 ### vectis admin reset-password
 
-Gives an admin a new random password, for when nobody can sign in or receive a reset link. Run it as a one-shot container; `vectis admin reset-password --help` has the full command.
+Gives an admin a new random password, for when nobody can sign in or receive a reset link. Run it on the server: `sudo vectis admin reset-password admin@example.com`.
 
 | Property | Value |
 |----------|-------|

@@ -91,7 +91,7 @@ func (r *DomainRepo) Create(ctx context.Context, input DomainCreate) (*Domain, e
 	token := types.NewVerificationToken()
 	d := &Domain{
 		ID:                 types.NewUUIDv7(),
-		Name:               input.Name,
+		Name:               strings.ToLower(input.Name), // Postfix looks domains up in lower case
 		Active:             true,
 		DKIMEnabled:        true,
 		DKIMSelector:       "default",
@@ -178,7 +178,7 @@ func (r *DomainRepo) ActiveNames(ctx context.Context, names []string) (map[strin
 
 func (r *DomainRepo) GetByName(ctx context.Context, name string) (*Domain, error) {
 	d, err := scanDomain(r.db.QueryRow(ctx,
-		`SELECT `+domainCols+` FROM domains WHERE name = $1`, name,
+		`SELECT `+domainCols+` FROM domains WHERE name IN ($1::text, LOWER($1::text)) ORDER BY name = $1::text DESC LIMIT 1`, name,
 	).Scan)
 	if err == pgx.ErrNoRows {
 		return nil, nil

@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"net"
 	"net/http"
@@ -130,25 +129,21 @@ func (s *Server) handleGetDKIM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if domain.DKIMKeyPath == nil || *domain.DKIMKeyPath == "" {
-		respondError(w, r, http.StatusNotFound, "DKIM_NOT_CONFIGURED",
-			"DKIM keys have not been generated for this domain. Use POST /domains/:id/dkim/generate")
-		return
-	}
-
-	pubDER, err := dkim.ReadPublicKey(*domain.DKIMKeyPath)
+	rec, err := dkimRecord(domain)
 	if err != nil {
 		s.logger.Error("read DKIM key failed", "error", err, "path", *domain.DKIMKeyPath)
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to read DKIM key")
 		return
 	}
-
-	dnsName := fmt.Sprintf("%s._domainkey.%s", domain.DKIMSelector, domain.Name)
-	dnsValue := fmt.Sprintf("v=DKIM1; k=rsa; p=%s", base64.StdEncoding.EncodeToString(pubDER))
+	if rec == nil {
+		respondError(w, r, http.StatusNotFound, "DKIM_NOT_CONFIGURED",
+			"DKIM keys have not been generated for this domain. Use POST /domains/:id/dkim/generate")
+		return
+	}
 
 	respond(w, r, http.StatusOK, dkimResponse{
-		DNSName:  dnsName,
-		DNSValue: dnsValue,
+		DNSName:  rec.Name,
+		DNSValue: rec.Value,
 		Selector: domain.DKIMSelector,
 		KeyPath:  *domain.DKIMKeyPath,
 	})
@@ -264,7 +259,7 @@ func (s *Server) handleDeliverability(w http.ResponseWriter, r *http.Request) {
 		checks = append(checks, deliverabilityCheck{
 			Name:   "SPF",
 			Status: "fail",
-			Hint:   fmt.Sprintf("No SPF record found. Add TXT: %s", dkim.SPFRecord("")),
+			Hint:   fmt.Sprintf("No SPF record found. Add TXT at %s: %s", domain.Name, dkim.SPFRecord("")),
 		})
 	}
 
@@ -285,10 +280,16 @@ func (s *Server) handleDeliverability(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !dkimFound {
+			hint := fmt.Sprintf("No DKIM record at %s, and the key on this server can't be read.", dkimHost)
+			if rec, err := dkimRecord(domain); err != nil {
+				s.logger.Error("read DKIM key failed", "error", err, "path", *domain.DKIMKeyPath)
+			} else {
+				hint = fmt.Sprintf("No DKIM record found. Add TXT at %s: %s", rec.Name, rec.Value)
+			}
 			checks = append(checks, deliverabilityCheck{
 				Name:   "DKIM",
 				Status: "fail",
-				Hint:   fmt.Sprintf("No DKIM record at %s. Add the TXT record from GET /domains/%s/dkim", dkimHost, domainID),
+				Hint:   hint,
 			})
 		}
 	} else {
@@ -317,7 +318,7 @@ func (s *Server) handleDeliverability(w http.ResponseWriter, r *http.Request) {
 		checks = append(checks, deliverabilityCheck{
 			Name:   "DMARC",
 			Status: "fail",
-			Hint:   fmt.Sprintf("No DMARC record. Add TXT at _dmarc.%s: %s", domain.Name, dkim.DMARCRecord(domain.Name)),
+			Hint:   fmt.Sprintf("No DMARC record found. Add TXT at _dmarc.%[1]s: %[2]s (other providers send their reports to dmarc@%[1]s: create that address if you want to read them)", domain.Name, dkim.DMARCRecord(domain.Name)),
 		})
 	}
 
