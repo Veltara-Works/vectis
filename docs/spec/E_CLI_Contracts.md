@@ -182,27 +182,19 @@ imap:      ! expiring soon  CN=mail.example.com  issuer=R12  expires=2027-01-06 
 | Property | Value |
 |----------|-------|
 | **Input** | Reads `config.yaml` and `secrets.yaml` from default location (`/etc/vectis/`) or `--config-dir PATH` |
-| **Output (valid)** | "Configuration is valid" |
+| **Output (valid)** | "Configuration is valid", with a list of warnings if there are any: what a running server can do without, such as a missing `database.superuser_password` (`vectis install` and `vectis backup restore --db-host` need it) or `api.backup_encryption_key` |
 | **Output (invalid)** | List of errors with locations and fix suggestions |
 | **Side effects** | None |
-| **Exit code 0** | Valid |
-| **Exit code 1** | One or more validation errors |
+| **Exit code 0** | Valid, also with warnings |
+| **Exit code 1** | A file is missing, unreadable or not valid YAML |
+| **Exit code 2** | One or more validation errors. `config diff`, `config apply` and the API (`/config/apply`, `/config/diff`) refuse the same ones; only the command line looks at your own certificate |
 
 **Example error output:**
 
 ```
-Configuration validation failed:
-
-  config.yaml:14  Invalid domain name: "not a domain"
-                  Domain must be a valid FQDN (e.g., example.com)
-
-  config.yaml:28  Unknown ClamAV profile: "turbo"
-                  Valid profiles: none, dev, small, production, enterprise
-
-  secrets.yaml:   Missing required key: db_password
-                  Add db_password to secrets.yaml
-
-3 errors found.
+Configuration has 2 validation error(s):
+  - clamav.profile: unknown profile "turbo" (use none, dev, small, production, or enterprise)
+  - valkey.password: must not be empty
 ```
 
 **Your own certificate (`tls.provider: custom`).** `config validate`, `config diff`, `config apply` and `install` look at the files in `tls.cert_path` and `tls.key_path`:

@@ -229,10 +229,19 @@ func TestConfigApplyUsesTheCurrentSettings(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	// An edit that isn't finished: the button says so and changes nothing.
+	// The first servers have no superuser password in secrets.yaml. Only a new server needs it.
+	write("secrets.yaml", regexp.MustCompile(`(?m)^  superuser_password:.*\n`).ReplaceAllString(example("secrets.yaml"), ""))
+	write("config.yaml", settings("7.3", "true"))
+	apply(200)
+	has("actions.conf", "7.3")
+
+	// An edit that isn't finished, or a value that `vectis config apply` refuses: the
+	// button says so and changes nothing.
+	write("config.yaml", settings("0", "true"))
+	apply(422)
 	write("config.yaml", "hostname: [")
 	if body := apply(422); !strings.Contains(body, "vectis config validate") {
 		t.Errorf("answer %s; want the command that shows the error", body)
 	}
-	has("actions.conf", "7.2")
+	has("actions.conf", "7.3")
 }

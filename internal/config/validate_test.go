@@ -11,9 +11,9 @@ func validConfig() *VectisConfig {
 		TLS:       TLSConfig{Provider: "letsencrypt", Email: "admin@example.com"},
 		Resources: ResourceConfig{Profile: "production"},
 		ClamAV:    ClamAVConfig{Profile: "production"},
-		Rspamd:    RspamdConfig{SpamThreshold: 15},
+		Rspamd:    RspamdConfig{SpamThreshold: 15, RejectThreshold: 20},
 		Postfix:   PostfixConfig{MessageSizeLimit: 52428800},
-		Dovecot:   DovecotConfig{QuotaDefaultMB: 1024},
+		Dovecot:   DovecotConfig{MailLocation: "maildir:/var/vectis/mail", QuotaDefaultMB: 1024},
 		Logging:   LoggingConfig{Level: "info"},
 		Admin:     AdminConfig{ListenAddr: ":8080", SessionTTLHours: 24},
 	}
@@ -22,15 +22,18 @@ func validConfig() *VectisConfig {
 func validSecrets() *VectisSecrets {
 	return &VectisSecrets{
 		Database: DatabaseSecrets{
+			Host: "postgres", Port: 5432,
+			APIUser: "vectis_api", PostfixUser: "vectis_postfix", DovecotUser: "vectis_dovecot",
 			SuperuserPassword: "superpass",
 			APIPassword:       "apipass",
 			PostfixPassword:   "pfpass",
 			DovecotPassword:   "dcpass",
 			Name:              "vectis",
 		},
-		Valkey:       ValkeySecrets{Password: "vkpass"},
+		Valkey:       ValkeySecrets{Host: "valkey", Port: 6379, Password: "vkpass"},
 		API:          APISecrets{Secret: "12345678901234567890123456789012", AdminEmail: "admin@example.com", AdminPassword: "securepass", BackupEncryptionKey: "0123456789abcdef0123456789abcdef"},
 		Orchestrator: OrchestratorSecrets{Token: "orchtoken"},
+		DKIM:         DKIMSecrets{KeyBasePath: "/var/vectis/dkim"},
 	}
 }
 
@@ -56,8 +59,7 @@ func TestValidateConfig_EmptyHostname(t *testing.T) {
 func TestValidateConfig_InvalidHostname(t *testing.T) {
 	cfg := validConfig()
 	cfg.Hostname = "not a valid hostname!"
-	r := ValidateConfig(cfg)
-	assertHasError(t, r, "hostname")
+	assertOnlyWarns(t, ValidateConfig(cfg), "hostname")
 }
 
 func TestValidateConfig_TLSProviderInvalid(t *testing.T) {
@@ -127,8 +129,7 @@ func TestValidateConfig_MessageSizeLimits(t *testing.T) {
 	assertHasError(t, r, "postfix.message_size_limit")
 
 	cfg.Postfix.MessageSizeLimit = 200_000_000
-	r = ValidateConfig(cfg)
-	assertHasError(t, r, "postfix.message_size_limit")
+	assertOnlyWarns(t, ValidateConfig(cfg), "postfix.message_size_limit")
 }
 
 func TestValidateConfig_LoggingLevelInvalid(t *testing.T) {
@@ -179,21 +180,31 @@ func TestValidateSecrets_ShortAPISecret(t *testing.T) {
 	assertHasError(t, r, "api.secret")
 }
 
-func TestValidateSecrets_ShortAdminPassword(t *testing.T) {
-	s := validSecrets()
-	s.API.AdminPassword = "short"
-	r := ValidateSecrets(s)
-	assertHasError(t, r, "api.admin_password")
+// What a running server can do without is a warning: `vectis config apply` and the
+// dashboard's Reload Config go ahead. The first servers have no superuser password.
+func TestValidateSecrets_OnlyWarnings(t *testing.T) {
+	for field, change := range map[string]func(*VectisSecrets){
+		"database.superuser_password": func(s *VectisSecrets) { s.Database.SuperuserPassword = "" },
+		"api.admin_password":          func(s *VectisSecrets) { s.API.AdminPassword = "short" },
+		"api.backup_encryption_key":   func(s *VectisSecrets) { s.API.BackupEncryptionKey = "" },
+	} {
+		s := validSecrets()
+		change(s)
+		assertOnlyWarns(t, ValidateSecrets(s), field)
+	}
 }
 
-func TestValidateSecrets_BackupKeyRequired(t *testing.T) {
-	s := validSecrets()
-	s.API.BackupEncryptionKey = ""
-	r := ValidateSecrets(s)
-	if r.IsValid() {
-		t.Fatal("missing backup encryption key should be a validation error")
+func assertOnlyWarns(t *testing.T, r *ValidationResult, field string) {
+	t.Helper()
+	if !r.IsValid() {
+		t.Errorf("%s: errors %+v, want only a warning", field, r.Errors)
 	}
-	assertHasError(t, r, "api.backup_encryption_key")
+	for _, w := range r.Warnings {
+		if w.Field == field {
+			return
+		}
+	}
+	t.Errorf("no warning for %s: %+v", field, r.Warnings)
 }
 
 func TestValidateSecrets_BackupKeyNoWarningWhenSet(t *testing.T) {
