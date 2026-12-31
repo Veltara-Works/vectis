@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -56,81 +57,88 @@ func ValidateSenderCheck(p PostfixConfig, r *ValidationResult) {
 	}
 }
 
-// ValidateConfig checks a VectisConfig for structural and semantic problems.
+// ValidateConfig checks a VectisConfig for structural and semantic problems. An error is
+// what `vectis config apply` refuses, and so does the api: there is one set of rules.
+// Whatever else deserves attention is a warning.
 func ValidateConfig(cfg *VectisConfig) *ValidationResult {
 	r := &ValidationResult{}
 
-	// hostname
 	if cfg.Hostname == "" {
-		r.AddError("hostname", "hostname must not be empty")
+		r.AddError("hostname", "must not be empty")
 	} else if !validHostnameRe.MatchString(cfg.Hostname) {
-		r.AddError("hostname", "hostname does not look like a valid hostname")
+		r.AddWarning("hostname", "does not look like a valid hostname")
 	}
 
-	// tls.provider
 	switch cfg.TLS.Provider {
-	case "letsencrypt", "custom", "":
-		// ok
+	case "letsencrypt":
+		if cfg.TLS.Email == "" {
+			r.AddError("tls.email", "required when tls.provider is letsencrypt")
+		}
+	case "custom": // the files are checked by the command line, see checkOwnCert there
+	case "":
+		r.AddError("tls.provider", "must not be empty (use letsencrypt or custom)")
 	default:
-		r.AddError("tls.provider", "must be one of: letsencrypt, custom, or empty")
+		r.AddError("tls.provider", fmt.Sprintf("unknown provider %q (use letsencrypt or custom)", cfg.TLS.Provider))
 	}
 
-	// tls.email required when provider is letsencrypt
-	if cfg.TLS.Provider == "letsencrypt" && cfg.TLS.Email == "" {
-		r.AddError("tls.email", "email is required when tls provider is letsencrypt")
-	}
-
-	// resources.profile
 	switch cfg.Resources.Profile {
-	case "dev", "small", "production", "enterprise", "":
-		// ok
+	case "dev", "small", "production", "enterprise":
 	default:
-		r.AddError("resources.profile", "must be one of: dev, small, production, enterprise, or empty")
+		r.AddError("resources.profile", fmt.Sprintf("unknown profile %q (use dev, small, production, or enterprise)", cfg.Resources.Profile))
 	}
 
-	// clamav.profile
 	switch cfg.ClamAV.Profile {
 	case "none", "dev", "small", "production", "enterprise":
-		// ok
 	default:
-		r.AddError("clamav.profile", "must be one of: none, dev, small, production, enterprise")
+		r.AddError("clamav.profile", fmt.Sprintf("unknown profile %q (use none, dev, small, production, or enterprise)", cfg.ClamAV.Profile))
 	}
 
-	// rspamd.spam_threshold
 	if cfg.Rspamd.SpamThreshold <= 0 {
 		r.AddError("rspamd.spam_threshold", "must be greater than 0")
 	}
+	if cfg.Rspamd.RejectThreshold <= 0 {
+		r.AddError("rspamd.reject_threshold", "must be greater than 0")
+	}
 
-	// postfix.message_size_limit
 	if cfg.Postfix.MessageSizeLimit <= 0 {
 		r.AddError("postfix.message_size_limit", "must be greater than 0")
 	} else if cfg.Postfix.MessageSizeLimit > 104857600 {
-		r.AddError("postfix.message_size_limit", "must not exceed 104857600 (100 MB)")
+		r.AddWarning("postfix.message_size_limit", "is more than 104857600 (100 MB): most other mail servers refuse messages of that size")
 	}
-
-	// postfix.strip_submission_extra_headers
+	// The header names land in a Postfix regexp map.
 	ValidateStripHeaders("postfix.strip_submission_extra_headers", cfg.Postfix.StripSubmissionExtraHeaders, r)
 	ValidateSenderCheck(cfg.Postfix, r)
 
-	// dovecot.quota_default_mb
+	if cfg.Dovecot.MailLocation == "" {
+		r.AddError("dovecot.mail_location", "must not be empty")
+	}
 	if cfg.Dovecot.QuotaDefaultMB <= 0 {
 		r.AddError("dovecot.quota_default_mb", "must be greater than 0")
 	}
 
-	// logging.level
-	switch cfg.Logging.Level {
-	case "debug", "info", "warn", "error", "":
-		// ok
-	default:
-		r.AddError("logging.level", "must be one of: debug, info, warn, error, or empty")
+	if cfg.Backup.Enabled && cfg.Backup.Schedule == "" {
+		r.AddError("backup.schedule", "required when backup is enabled")
+	}
+	if cfg.Backup.Enabled && cfg.Backup.RetainDays < 0 {
+		r.AddError("backup.retain_days", "must not be negative (0 = keep all) when backup is enabled")
+	}
+	if cfg.Backup.Timezone != "" {
+		if _, err := time.LoadLocation(cfg.Backup.Timezone); err != nil {
+			r.AddError("backup.timezone", fmt.Sprintf("unknown IANA timezone %q (e.g. \"Australia/Sydney\", \"UTC\")", cfg.Backup.Timezone))
+		}
 	}
 
-	// admin.listen_addr
+	switch cfg.Logging.Level {
+	case "debug", "info", "warn", "error":
+	case "":
+		r.AddError("logging.level", "must not be empty (use debug, info, warn, or error)")
+	default:
+		r.AddError("logging.level", fmt.Sprintf("unknown level %q (use debug, info, warn, or error)", cfg.Logging.Level))
+	}
+
 	if cfg.Admin.ListenAddr == "" {
 		r.AddError("admin.listen_addr", "must not be empty")
 	}
-
-	// admin.session_ttl_hours
 	if cfg.Admin.SessionTTLHours <= 0 {
 		r.AddError("admin.session_ttl_hours", "must be greater than 0")
 	}
@@ -138,65 +146,58 @@ func ValidateConfig(cfg *VectisConfig) *ValidationResult {
 	return r
 }
 
-// ValidateSecrets checks a VectisSecrets for missing or insecure values.
+// ValidateSecrets checks a VectisSecrets for missing or insecure values, see ValidateConfig.
 func ValidateSecrets(secrets *VectisSecrets) *ValidationResult {
 	r := &ValidationResult{}
-
-	// database passwords
-	if secrets.Database.SuperuserPassword == "" {
-		r.AddError("database.superuser_password", "must not be empty")
+	required := func(field, value string) {
+		if value == "" {
+			r.AddError(field, "must not be empty")
+		}
 	}
-	if secrets.Database.APIPassword == "" {
-		r.AddError("database.api_password", "must not be empty")
-	}
-	if secrets.Database.PostfixPassword == "" {
-		r.AddError("database.postfix_password", "must not be empty")
-	}
-	if secrets.Database.DovecotPassword == "" {
-		r.AddError("database.dovecot_password", "must not be empty")
+	port := func(field string, value int) {
+		if value <= 0 || value > 65535 {
+			r.AddError(field, "must be between 1 and 65535")
+		}
 	}
 
-	// database.name
-	if secrets.Database.Name == "" {
-		r.AddError("database.name", "must not be empty")
+	db := secrets.Database
+	required("database.host", db.Host)
+	port("database.port", db.Port)
+	required("database.name", db.Name)
+	required("database.api_user", db.APIUser)
+	required("database.api_password", db.APIPassword)
+	required("database.postfix_user", db.PostfixUser)
+	required("database.postfix_password", db.PostfixPassword)
+	required("database.dovecot_user", db.DovecotUser)
+	required("database.dovecot_password", db.DovecotPassword)
+	if db.SuperuserPassword == "" {
+		// Servers from before v0.1.0 may not have it. Only a new database is set up with it.
+		r.AddWarning("database.superuser_password", "is not set: only `vectis install` and `vectis backup restore --db-host` need it")
 	}
 
-	// valkey.password
-	if secrets.Valkey.Password == "" {
-		r.AddError("valkey.password", "must not be empty")
-	}
+	required("valkey.host", secrets.Valkey.Host)
+	port("valkey.port", secrets.Valkey.Port)
+	required("valkey.password", secrets.Valkey.Password)
 
-	// api.secret
-	if secrets.API.Secret == "" {
-		r.AddError("api.secret", "must not be empty")
-	} else if len(secrets.API.Secret) < 32 {
-		r.AddError("api.secret", "must be at least 32 characters")
+	if s := secrets.API.Secret; s != "" && len(s) < 32 {
+		r.AddError("api.secret", "must be at least 32 characters long")
 	}
-
-	// api.admin_email
-	if secrets.API.AdminEmail == "" {
-		r.AddError("api.admin_email", "must not be empty")
+	required("api.secret", secrets.API.Secret)
+	required("api.admin_email", secrets.API.AdminEmail)
+	required("api.admin_password", secrets.API.AdminPassword)
+	if p := secrets.API.AdminPassword; p != "" && utf8.RuneCountInString(p) < 8 {
+		r.AddWarning("api.admin_password", "is shorter than 8 characters")
 	}
-
-	// api.admin_password
-	if secrets.API.AdminPassword == "" {
-		r.AddError("api.admin_password", "must not be empty")
-	} else if utf8.RuneCountInString(secrets.API.AdminPassword) < 8 {
-		r.AddError("api.admin_password", "must be at least 8 characters")
-	}
-
-	// orchestrator.token
-	if secrets.Orchestrator.Token == "" {
-		r.AddError("orchestrator.token", "must not be empty")
-	}
-
-	// api.backup_encryption_key — required for production; backups must be encrypted
 	if secrets.API.BackupEncryptionKey == "" {
-		r.AddError("api.backup_encryption_key", "must not be empty — backup encryption is required; generate with: openssl rand -hex 32")
+		r.AddWarning("api.backup_encryption_key", "is not set: backups are encrypted with api.secret instead")
 	}
 
-	// rspamd.spamhaus_dqs_key — optional; when set it must look like a DQS key,
-	// because it is interpolated into rspamd's config and into DNS names.
+	required("orchestrator.token", secrets.Orchestrator.Token)
+	required("dkim.key_base_path", secrets.DKIM.KeyBasePath)
+
+	// Optional; when set it must look like a DQS key, because it is interpolated into
+	// rspamd's config and into DNS names. A malformed key is dropped at render time, so
+	// the operator must hear about it here (#260).
 	if secrets.Rspamd.SpamhausDQSKey != "" && secrets.Rspamd.DQSKey() == "" {
 		r.AddError("rspamd.spamhaus_dqs_key", SpamhausDQSKeyFormatError)
 	} else if secrets.Rspamd.SpamhausDQSKey == "" {
@@ -207,8 +208,8 @@ func ValidateSecrets(secrets *VectisSecrets) *ValidationResult {
 }
 
 // ValidateStripHeaders checks a list of header names to strip from submitted
-// mail, recording errors under field[i]. It is shared by ValidateConfig and the
-// CLI's `config validate`/`apply`, which keeps its own validator.
+// mail, recording errors under field[i]. ValidateConfig uses it, and the api for
+// the setting of a single domain.
 //
 // The names are interpolated into a generated Postfix regexp map, so only
 // letters, digits, '-' and '_' are accepted: none is a regexp metacharacter or

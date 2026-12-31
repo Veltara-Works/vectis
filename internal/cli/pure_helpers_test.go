@@ -30,13 +30,13 @@ func validConfig() config.VectisConfig {
 func validSecrets() config.VectisSecrets {
 	return config.VectisSecrets{
 		Database: config.DatabaseSecrets{
-			Host: "vectis-postgres", Port: 5432, Name: "vectis",
+			Host: "vectis-postgres", Port: 5432, Name: "vectis", SuperuserPassword: "superpass",
 			APIUser: "vectis_api", APIPassword: "x",
 			PostfixUser: "vectis_postfix", PostfixPassword: "x",
 			DovecotUser: "vectis_dovecot", DovecotPassword: "x",
 		},
 		Valkey:       config.ValkeySecrets{Host: "vectis-valkey", Port: 6379, Password: "x"},
-		API:          config.APISecrets{Secret: strings.Repeat("a", 32), AdminEmail: "admin@example.com", AdminPassword: "x"},
+		API:          config.APISecrets{Secret: strings.Repeat("a", 32), AdminEmail: "admin@example.com", AdminPassword: "securepass", BackupEncryptionKey: "0123456789abcdef0123456789abcdef"},
 		Orchestrator: config.OrchestratorSecrets{Token: "orchestrator-token"},
 		DKIM:         config.DKIMSecrets{KeyBasePath: "/var/vectis/dkim"},
 	}
