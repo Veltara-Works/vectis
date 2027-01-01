@@ -209,7 +209,7 @@ export interface WarmupEntry {
 
 // A DNS record that the owner of a domain has to publish.
 export interface DNSRecord {
-  id: 'mx' | 'spf' | 'dkim' | 'dmarc' | 'verification' | 'server_spf'
+  id: 'mx' | 'spf' | 'dkim' | 'dkim_next' | 'dmarc' | 'verification' | 'server_spf'
   type: string
   name: string
   value: string
@@ -312,6 +312,13 @@ export const api = {
     request<{ dns_name: string; dns_value: string; selector: string }>('GET', `/domains/${id}/dkim`),
   generateDKIM: (id: string) =>
     request<{ dns_name: string; dns_value: string; selector: string }>('POST', `/domains/${id}/dkim/generate`),
+  // Replacing a key: rotate creates the next one, activate switches once its record is published.
+  rotateDKIM: (id: string) =>
+    request<{ dns_name: string; dns_value: string; selector: string }>('POST', `/domains/${id}/dkim/rotate`),
+  activateDKIM: (id: string, force: boolean) =>
+    request<{ selector: string; old_selector: string; old_dns_name: string }>('POST', `/domains/${id}/dkim/activate`, { force }),
+  cancelDKIM: (id: string) =>
+    request<{ message: string }>('DELETE', `/domains/${id}/dkim/next`),
   dnsRecords: (id: string) =>
     request<{ domain: string; server: string; records: DNSRecord[] }>('GET', `/domains/${id}/dns`),
   deliverability: (id: string) =>

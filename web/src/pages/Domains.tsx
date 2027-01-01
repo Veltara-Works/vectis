@@ -1,11 +1,12 @@
 import { useState, useEffect, FormEvent } from 'react'
 import { Link } from 'react-router'
 import { api } from '../api/client.ts'
+import DkimPanel from '../components/DkimPanel.tsx'
 import { extractError } from '../lib/errors.ts'
 
 interface Domain {
   id: string; name: string; active: boolean; dkim_enabled: boolean;
-  dkim_selector: string; dkim_key_path?: string;
+  dkim_selector: string; dkim_key_path?: string; dkim_next_selector?: string;
   // Per-domain spam overrides (Pro). Absent/null = the system-wide config.yaml value.
   spam_threshold?: number | null; reject_threshold?: number | null; greylist_enabled?: boolean | null;
   // Extra headers stripped from mail this domain sends, on top of the host-wide list (Pro, #231).
@@ -42,6 +43,8 @@ export default function DomainsPage({ features = [] }: DomainsPageProps) {
   const [success, setSuccess] = useState('')
   const [dkimInfo, setDkimInfo] = useState<{ dns_name: string; dns_value: string } | null>(null)
   const [verifyInfo, setVerifyInfo] = useState<{ domain: string; token: string; name: string } | null>(null)
+
+  const [dkimDomain, setDkimDomain] = useState<{ id: string; name: string } | null>(null)
 
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editSpamThreshold, setEditSpamThreshold] = useState('')
@@ -82,6 +85,7 @@ export default function DomainsPage({ features = [] }: DomainsPageProps) {
     if (!confirm(`Delete domain ${name}? All mailboxes and aliases must be removed first.`)) return
     try {
       await api.deleteDomain(id)
+      if (dkimDomain?.id === id) setDkimDomain(null)
       load()
     } catch (err: unknown) {
       setError(extractError(err, 'Failed to delete domain'))
@@ -173,6 +177,8 @@ export default function DomainsPage({ features = [] }: DomainsPageProps) {
           <button className="btn btn-sm mt-1" onClick={() => setDkimInfo(null)}>Dismiss</button>
         </div>
       )}
+
+      {dkimDomain && <DkimPanel key={dkimDomain.id} domain={dkimDomain} onChanged={load} onClose={() => setDkimDomain(null)} />}
 
       {verifyInfo && (
         <div className="card">
@@ -266,7 +272,10 @@ export default function DomainsPage({ features = [] }: DomainsPageProps) {
                 </td>
                 <td><span className={`badge ${d.active ? 'badge-success' : 'badge-danger'}`}>{d.active ? 'yes' : 'no'}</span></td>
                 <td><span className={`badge ${d.dkim_key_path ? 'badge-success' : 'badge-warning'}`}>{d.dkim_key_path ? 'configured' : 'none'}</span></td>
-                <td className="mono">{d.dkim_selector}</td>
+                <td className="mono">
+                  {d.dkim_selector}
+                  {d.dkim_next_selector && <span className="badge badge-warning" style={{ marginLeft: '0.5rem' }}>new key waiting</span>}
+                </td>
                 {hasAdvancedSpam && (
                   <td className="mono">
                     {editingId === d.id ? (
@@ -368,6 +377,9 @@ export default function DomainsPage({ features = [] }: DomainsPageProps) {
                       <Link className="btn btn-sm" to={`/admin/domains/${d.id}/spam-lists`}>
                         {hasAdvancedSpam ? 'Spam lists' : 'DMARC rejections'}
                       </Link>
+                      <button className="btn btn-sm" style={{ marginLeft: '0.25rem' }} onClick={() => {
+                        setDkimInfo(null); setDkimDomain({ id: d.id, name: d.name }); window.scrollTo?.({ top: 0 })
+                      }}>DKIM key</button>
                       <button className="btn btn-sm btn-danger" style={{ marginLeft: '0.25rem' }} onClick={() => handleDelete(d.id, d.name)}>Delete</button>
                     </>
                   )}

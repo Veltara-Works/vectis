@@ -140,3 +140,18 @@ func TestRepairPerms(t *testing.T) {
 		t.Errorf("missing folder: %v", err)
 	}
 }
+
+// A selector is never given to two keys: the record of the first may still be published.
+func TestNextSelector(t *testing.T) {
+	base := t.TempDir()
+	month := DefaultSelector()
+	for _, want := range []string{month + "r", month + "r2", month + "r4"} {
+		got, err := NextSelector(base, "example.com", month+"r3")
+		if err != nil || got != want {
+			t.Fatalf("got %q, %v; want %q", got, err, want)
+		}
+		if _, err := GenerateKey(base, "example.com", got); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

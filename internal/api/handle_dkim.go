@@ -2,9 +2,13 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -64,35 +68,71 @@ type deliverabilityCheck struct {
 	Hint   string `json:"hint,omitempty"`
 }
 
-func (s *Server) handleGenerateDKIM(w http.ResponseWriter, r *http.Request) {
-	domainID := chi.URLParam(r, "domainID")
-
-	domain, err := s.domains.GetByID(r.Context(), domainID)
+// dkimDomain fetches the domain of a DKIM request. On nil, the answer has been written.
+func (s *Server) dkimDomain(w http.ResponseWriter, r *http.Request) *repository.Domain {
+	domain, err := s.domains.GetByID(r.Context(), chi.URLParam(r, "domainID"))
 	if err != nil {
 		s.logger.Error("get domain failed", "error", err)
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to get domain")
-		return
+		return nil
 	}
 	if domain == nil {
 		respondError(w, r, http.StatusNotFound, "NOT_FOUND", "Domain not found")
+	}
+	return domain
+}
+
+// signWithStoredKeys makes the mail filter sign with the keys in the database. On
+// false, the answer has been written.
+func (s *Server) signWithStoredKeys(w http.ResponseWriter, r *http.Request) bool {
+	if s.cfg == nil || s.secrets == nil || s.genDir == "" {
+		return true
+	}
+	if err := s.regenerateRspamdDKIMConfig(); err != nil {
+		respondError(w, r, http.StatusInternalServerError, "DKIM_NOT_APPLIED",
+			"The change is saved, but the mail filter couldn't load it, so mail is signed as before. Keep the DNS record of the old key and use Reload Config to try again.")
+		return false
+	}
+	return true
+}
+
+// handleGenerateDKIM creates the first key of a domain that has none. Mail isn't
+// signed yet then, so the key is used at once.
+func (s *Server) handleGenerateDKIM(w http.ResponseWriter, r *http.Request) {
+	s.dkimMu.Lock()
+	defer s.dkimMu.Unlock()
+	domain := s.dkimDomain(w, r)
+	if domain == nil {
 		return
 	}
-
 	selector := dkim.DefaultSelector()
+	// A key whose file is lost can't sign anything, so it may be replaced here. Its
+	// record may still be published, so the new key gets another selector.
+	if domain.DKIMKeyPath != nil && *domain.DKIMKeyPath != "" {
+		if _, err := dkim.ReadPublicKey(*domain.DKIMKeyPath); err == nil {
+			respondError(w, r, http.StatusConflict, "DKIM_KEY_EXISTS",
+				"This domain already has a DKIM key. To replace it, use POST /domains/:id/dkim/rotate")
+			return
+		}
+		next, err := dkim.NextSelector(s.dkimBasePath, domain.Name, domain.DKIMSelector)
+		if err != nil {
+			s.logger.Error("generate DKIM key failed", "error", err)
+			respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate DKIM key")
+			return
+		}
+		selector = next
+	}
+
 	kp, err := dkim.GenerateKey(s.dkimBasePath, domain.Name, selector)
 	if err != nil {
 		s.logger.Error("generate DKIM key failed", "error", err)
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate DKIM key")
 		return
 	}
-
-	// Update domain with new DKIM key info.
-	keyPath := kp.KeyPath
-	_, err = s.domains.Update(r.Context(), domainID, repository.DomainUpdate{
+	if _, err := s.domains.Update(r.Context(), domain.ID, repository.DomainUpdate{
 		DKIMSelector: &selector,
-		DKIMKeyPath:  &keyPath,
-	})
-	if err != nil {
+		DKIMKeyPath:  &kp.KeyPath,
+	}); err != nil {
 		s.logger.Error("update domain DKIM failed", "error", err)
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Key generated but failed to update domain record")
 		return
@@ -100,9 +140,12 @@ func (s *Server) handleGenerateDKIM(w http.ResponseWriter, r *http.Request) {
 
 	adminID := getAdminID(r.Context())
 	ip := clientIP(r)
-	s.audit.Log(r.Context(), &adminID, "dkim.generate", "domain", &domainID,
+	s.audit.Log(r.Context(), &adminID, "dkim.generate", "domain", &domain.ID,
 		map[string]string{"selector": selector, "domain": domain.Name}, &ip)
 
+	if !s.signWithStoredKeys(w, r) {
+		return
+	}
 	respond(w, r, http.StatusOK, dkimResponse{
 		DNSName:  kp.DNSName(),
 		DNSValue: kp.DNSRecord(),
@@ -149,52 +192,234 @@ func (s *Server) handleGetDKIM(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleRotateDKIM starts replacing a domain's key: it creates the next key and
+// returns the record to publish. Mail stays signed with the current key until
+// handleActivateDKIM, because receivers can't check a signature whose record isn't
+// there yet. While a key is waiting, the same one is returned again.
 func (s *Server) handleRotateDKIM(w http.ResponseWriter, r *http.Request) {
-	domainID := chi.URLParam(r, "domainID")
-
-	domain, err := s.domains.GetByID(r.Context(), domainID)
-	if err != nil {
-		s.logger.Error("get domain failed", "error", err)
-		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to get domain")
-		return
-	}
+	s.dkimMu.Lock()
+	defer s.dkimMu.Unlock()
+	domain := s.dkimDomain(w, r)
 	if domain == nil {
-		respondError(w, r, http.StatusNotFound, "NOT_FOUND", "Domain not found")
+		return
+	}
+	if domain.DKIMKeyPath == nil || *domain.DKIMKeyPath == "" {
+		respondError(w, r, http.StatusNotFound, "DKIM_NOT_CONFIGURED",
+			"DKIM keys have not been generated for this domain. Use POST /domains/:id/dkim/generate")
 		return
 	}
 
-	// New selector for rotation.
-	newSelector := dkim.DefaultSelector() + "r"
+	if domain.DKIMNextSelector == nil {
+		selector, err := dkim.NextSelector(s.dkimBasePath, domain.Name, domain.DKIMSelector)
+		var kp *dkim.KeyPair
+		if err == nil {
+			kp, err = dkim.GenerateKey(s.dkimBasePath, domain.Name, selector)
+		}
+		if err != nil {
+			s.logger.Error("create next DKIM key failed", "error", err)
+			respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate new DKIM key")
+			return
+		}
+		stored, err := s.domains.SetNextDKIMKey(r.Context(), domain.ID, selector, kp.KeyPath)
+		if err != nil {
+			s.logger.Error("store next DKIM key failed", "error", err)
+			respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Key generated but failed to update domain record")
+			return
+		}
+		if stored {
+			adminID := getAdminID(r.Context())
+			ip := clientIP(r)
+			s.audit.Log(r.Context(), &adminID, "dkim.rotate", "domain", &domain.ID,
+				map[string]string{"old_selector": domain.DKIMSelector, "new_selector": selector}, &ip)
+		}
+		// Read it back: another request may have been quicker.
+		if domain = s.dkimDomain(w, r); domain == nil {
+			return
+		}
+	}
 
-	kp, err := dkim.GenerateKey(s.dkimBasePath, domain.Name, newSelector)
+	rec, err := nextDKIMRecord(domain)
 	if err != nil {
-		s.logger.Error("rotate DKIM key failed", "error", err)
-		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate new DKIM key")
+		s.logger.Error("read next DKIM key failed", "error", err, "domain", domain.Name)
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR",
+			"Failed to read the new DKIM key. Cancel the change with DELETE /domains/:id/dkim/next and start again")
 		return
 	}
-
-	keyPath := kp.KeyPath
-	_, err = s.domains.Update(r.Context(), domainID, repository.DomainUpdate{
-		DKIMSelector: &newSelector,
-		DKIMKeyPath:  &keyPath,
+	if rec == nil { // activated or cancelled in between
+		respondNoNextDKIMKey(w, r)
+		return
+	}
+	respond(w, r, http.StatusOK, dkimResponse{
+		DNSName:  rec.Name,
+		DNSValue: rec.Value,
+		Selector: *domain.DKIMNextSelector,
+		KeyPath:  *domain.DKIMNextKeyPath,
 	})
-	if err != nil {
-		s.logger.Error("update domain DKIM failed", "error", err)
-		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Key generated but failed to update domain record")
+}
+
+func respondNoNextDKIMKey(w http.ResponseWriter, r *http.Request) {
+	respondError(w, r, http.StatusConflict, "NO_NEXT_DKIM_KEY",
+		"No new DKIM key is waiting for this domain. Create one with POST /domains/:id/dkim/rotate")
+}
+
+// handleActivateDKIM starts signing with the next key, once its record is published.
+func (s *Server) handleActivateDKIM(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Force bool `json:"force"` // switch without looking for the record
+	}
+	if r.ContentLength != 0 {
+		if err := decodeJSON(r, &req); err != nil {
+			respondError(w, r, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON request body")
+			return
+		}
+	}
+	domain := s.dkimDomain(w, r)
+	if domain == nil {
 		return
 	}
+	rec, err := nextDKIMRecord(domain)
+	if err != nil { // never switch to a key that can't be read, forced or not
+		s.logger.Error("read next DKIM key failed", "error", err, "domain", domain.Name)
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR",
+			"Failed to read the new DKIM key. Cancel the change with DELETE /domains/:id/dkim/next and start again")
+		return
+	}
+	if rec == nil {
+		respondNoNextDKIMKey(w, r)
+		return
+	}
+	if !req.Force {
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		if problem, _ := dkimRecordProblem(ctx, publicDNSResolver, rec); problem != "" {
+			respondError(w, r, http.StatusConflict, "DKIM_RECORD_NOT_FOUND", problem+" Mail is still signed with the current key.")
+			return
+		}
+	}
 
+	selector := *domain.DKIMNextSelector
+	switched, err := s.domains.ActivateNextDKIMKey(r.Context(), domain.ID, selector)
+	if err != nil {
+		s.logger.Error("activate next DKIM key failed", "error", err)
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to switch to the new DKIM key")
+		return
+	}
+	if !switched {
+		respondNoNextDKIMKey(w, r)
+		return
+	}
 	adminID := getAdminID(r.Context())
 	ip := clientIP(r)
-	s.audit.Log(r.Context(), &adminID, "dkim.rotate", "domain", &domainID,
-		map[string]string{"old_selector": domain.DKIMSelector, "new_selector": newSelector}, &ip)
+	s.audit.Log(r.Context(), &adminID, "dkim.activate", "domain", &domain.ID,
+		map[string]any{"old_selector": domain.DKIMSelector, "new_selector": selector, "forced": req.Force}, &ip)
 
-	respond(w, r, http.StatusOK, dkimResponse{
-		DNSName:  kp.DNSName(),
-		DNSValue: kp.DNSRecord(),
-		Selector: newSelector,
-		KeyPath:  kp.KeyPath,
+	if !s.signWithStoredKeys(w, r) {
+		return
+	}
+	respond(w, r, http.StatusOK, map[string]string{
+		"selector":     selector,
+		"old_selector": domain.DKIMSelector,
+		"old_dns_name": fmt.Sprintf("%s._domainkey.%s", domain.DKIMSelector, domain.Name),
 	})
+}
+
+// handleCancelDKIM gives up replacing the key. The key file stays: its record may
+// be published already, and a selector is never used for two keys.
+func (s *Server) handleCancelDKIM(w http.ResponseWriter, r *http.Request) {
+	domain := s.dkimDomain(w, r)
+	if domain == nil {
+		return
+	}
+	if domain.DKIMNextSelector == nil {
+		respondNoNextDKIMKey(w, r)
+		return
+	}
+	selector := *domain.DKIMNextSelector
+	dropped, err := s.domains.DropNextDKIMKey(r.Context(), domain.ID, selector)
+	if err != nil {
+		s.logger.Error("cancel next DKIM key failed", "error", err)
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to cancel the new DKIM key")
+		return
+	}
+	if !dropped {
+		respondNoNextDKIMKey(w, r)
+		return
+	}
+	adminID := getAdminID(r.Context())
+	ip := clientIP(r)
+	s.audit.Log(r.Context(), &adminID, "dkim.cancel", "domain", &domain.ID, map[string]string{"new_selector": selector}, &ip)
+	respond(w, r, http.StatusOK, map[string]string{"message": "The new DKIM key is cancelled"})
+}
+
+type txtDNS interface {
+	LookupTXT(ctx context.Context, name string) ([]string, error)
+}
+
+// dkimRecordProblem says why receivers couldn't check signatures with the key of rec,
+// or returns "" if its record is published. certain is false if the DNS gave no answer.
+func dkimRecordProblem(ctx context.Context, dns txtDNS, rec *dnsRecord) (problem string, certain bool) {
+	// The dot at the end keeps the resolver from trying local search domains.
+	found, err := dns.LookupTXT(ctx, rec.Name+".")
+	var dnsErr *net.DNSError
+	switch {
+	case publishesDKIMKey(found, rec.Value):
+		return "", true
+	case len(found) > 0:
+		return fmt.Sprintf("The TXT record %s is in the DNS, but with another value.", rec.Name), true
+	case err != nil && !(errors.As(err, &dnsErr) && dnsErr.IsNotFound):
+		return fmt.Sprintf("The TXT record %s couldn't be looked up. Try again in a few minutes.", rec.Name), false
+	}
+	return fmt.Sprintf("The TXT record %s isn't in the DNS yet. New records can take some hours to appear.", rec.Name), true
+}
+
+// dkimSelectorProblem says why the domain's current key can't be used under another
+// selector, or returns "". Mail is signed with the new name at once, so a record
+// that works now must not be swapped for one that doesn't.
+func (s *Server) dkimSelectorProblem(ctx context.Context, dns txtDNS, domain *repository.Domain, selector string) (code, problem string) {
+	if selector == domain.DKIMSelector {
+		return "", ""
+	}
+	if domain.DKIMNextSelector != nil {
+		return "DKIM_KEY_WAITING", "A new DKIM key is waiting for this domain. Switch to it or cancel it first."
+	}
+	current, err := dkimRecord(domain)
+	if err != nil || current == nil {
+		return "", "" // nothing is signed now
+	}
+	own := filepath.Join(s.dkimBasePath, domain.Name, selector+".key")
+	if _, err := os.Lstat(own); err == nil && own != *domain.DKIMKeyPath {
+		return "DKIM_SELECTOR_IN_USE", fmt.Sprintf("The selector %s belongs to another DKIM key of this domain. Choose a new one.", selector)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	const unchanged = " The selector stays as it is."
+	if problem, certain := dkimRecordProblem(ctx, dns, current); !certain {
+		return "DKIM_RECORD_NOT_FOUND", problem + unchanged
+	} else if problem != "" {
+		return "", "" // a new domain: receivers can't check its signatures now either
+	}
+	renamed := *current
+	renamed.Name = fmt.Sprintf("%s._domainkey.%s", selector, domain.Name)
+	if problem, _ := dkimRecordProblem(ctx, dns, &renamed); problem != "" {
+		return "DKIM_RECORD_NOT_FOUND", problem + unchanged
+	}
+	return "", ""
+}
+
+// publishesDKIMKey reports whether one of a name's TXT records has the key of want.
+// Only the key counts: owners may write the other tags differently.
+func publishesDKIMKey(found []string, want string) bool {
+	key := func(record string) string {
+		for _, tag := range strings.Split(record, ";") {
+			name, value, _ := strings.Cut(tag, "=")
+			if strings.TrimSpace(name) == "p" {
+				return strings.Join(strings.Fields(value), "")
+			}
+		}
+		return ""
+	}
+	wanted := key(want)
+	return wanted != "" && slices.ContainsFunc(found, func(f string) bool { return key(f) == wanted })
 }
 
 func (s *Server) handleDeliverability(w http.ResponseWriter, r *http.Request) {
@@ -266,31 +491,16 @@ func (s *Server) handleDeliverability(w http.ResponseWriter, r *http.Request) {
 	// DKIM record check
 	if domain.DKIMKeyPath != nil && *domain.DKIMKeyPath != "" {
 		dkimHost := fmt.Sprintf("%s._domainkey.%s", domain.DKIMSelector, domain.Name)
-		dkimTxt, _ := publicDNSResolver.LookupTXT(dnsCtx, dkimHost)
-		dkimFound := false
-		for _, txt := range dkimTxt {
-			if strings.Contains(txt, "v=DKIM1") {
-				dkimFound = true
-				checks = append(checks, deliverabilityCheck{
-					Name:   "DKIM",
-					Status: "pass",
-					Value:  fmt.Sprintf("%s (selector: %s)", dkimHost, domain.DKIMSelector),
-				})
-				break
-			}
-		}
-		if !dkimFound {
-			hint := fmt.Sprintf("No DKIM record at %s, and the key on this server can't be read.", dkimHost)
-			if rec, err := dkimRecord(domain); err != nil {
-				s.logger.Error("read DKIM key failed", "error", err, "path", *domain.DKIMKeyPath)
-			} else {
-				hint = fmt.Sprintf("No DKIM record found. Add TXT at %s: %s", rec.Name, rec.Value)
-			}
-			checks = append(checks, deliverabilityCheck{
-				Name:   "DKIM",
-				Status: "fail",
-				Hint:   hint,
-			})
+		if rec, err := dkimRecord(domain); err != nil {
+			s.logger.Error("read DKIM key failed", "error", err, "path", *domain.DKIMKeyPath)
+			checks = append(checks, deliverabilityCheck{Name: "DKIM", Status: "fail",
+				Hint: "The DKIM key on this server can't be read, so mail isn't signed. Create a new one on the Domains page."})
+		} else if problem, _ := dkimRecordProblem(dnsCtx, publicDNSResolver, rec); problem != "" {
+			checks = append(checks, deliverabilityCheck{Name: "DKIM", Status: "fail",
+				Hint: fmt.Sprintf("%s It should be: %s", problem, rec.Value)})
+		} else {
+			checks = append(checks, deliverabilityCheck{Name: "DKIM", Status: "pass",
+				Value: fmt.Sprintf("%s (selector: %s)", dkimHost, domain.DKIMSelector)})
 		}
 	} else {
 		checks = append(checks, deliverabilityCheck{

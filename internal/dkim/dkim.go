@@ -6,9 +6,12 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -113,6 +116,30 @@ func ReadPublicKey(keyPath string) ([]byte, error) {
 // DefaultSelector returns a date-based DKIM selector (e.g., "202603").
 func DefaultSelector() string {
 	return time.Now().UTC().Format("200601")
+}
+
+// NextSelector returns a selector for replacing a key. It is never the current one
+// or one the domain already has a key file for: the DNS record of an old key has to stay as it is
+// while mail signed with it is still on its way.
+func NextSelector(basePath, domain, current string) (string, error) {
+	month := DefaultSelector()
+	for n := 1; n < 1000; n++ {
+		selector := month + "r"
+		if n > 1 {
+			selector += strconv.Itoa(n)
+		}
+		if selector == current {
+			continue
+		}
+		_, err := os.Lstat(filepath.Join(basePath, domain, selector+".key"))
+		if errors.Is(err, fs.ErrNotExist) {
+			return selector, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("look for a free DKIM selector: %w", err)
+		}
+	}
+	return "", fmt.Errorf("no free DKIM selector for %s this month", domain)
 }
 
 // rspamdGID is the group rspamd runs as; docker/rspamd/Dockerfile fixes it.

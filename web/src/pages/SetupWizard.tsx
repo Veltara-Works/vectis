@@ -25,7 +25,7 @@ const STEPS = [
 ]
 
 const recordTitles: Record<DNSRecord['id'], string> = {
-  mx: 'MX Record', spf: 'SPF Record', dkim: 'DKIM Record', dmarc: 'DMARC Record',
+  mx: 'MX Record', spf: 'SPF Record', dkim: 'DKIM Record', dkim_next: 'New DKIM Record', dmarc: 'DMARC Record',
   verification: 'Verification TXT Record', server_spf: 'Server SPF Record',
 }
 

@@ -14,7 +14,7 @@ import (
 // dnsRecord is a DNS record the owner of a domain has to publish. The Setup Wizard
 // and the Deliverability page both show what comes from here.
 type dnsRecord struct {
-	ID       string `json:"id"` // mx, spf, dkim, dmarc, verification, server_spf
+	ID       string `json:"id"` // mx, spf, dkim, dkim_next, dmarc, verification, server_spf
 	Type     string `json:"type"`
 	Name     string `json:"name"`
 	Value    string `json:"value"`
@@ -48,6 +48,11 @@ func (s *Server) dnsRecords(domain *repository.Domain) []dnsRecord {
 	} else if rec != nil {
 		records = append(records, *rec)
 	}
+	if rec, err := nextDKIMRecord(domain); err != nil {
+		s.logger.Error("read next DKIM key failed", "error", err, "domain", domain.Name)
+	} else if rec != nil {
+		records = append(records, *rec)
+	}
 	records = append(records, dnsRecord{ID: "dmarc", Type: "TXT", Name: "_dmarc." + domain.Name, Value: dkim.DMARCRecord(domain.Name)})
 	if domain.VerificationStatus != "verified" && domain.VerificationToken != nil && *domain.VerificationToken != "" {
 		records = append(records, dnsRecord{ID: "verification", Type: "TXT", Name: domain.Name, Value: *domain.VerificationToken, Required: true})
@@ -63,13 +68,36 @@ func dkimRecord(domain *repository.Domain) (*dnsRecord, error) {
 	if domain.DKIMKeyPath == nil || *domain.DKIMKeyPath == "" {
 		return nil, nil
 	}
-	pubDER, err := dkim.ReadPublicKey(*domain.DKIMKeyPath)
+	rec, err := keyRecord(domain.Name, domain.DKIMSelector, *domain.DKIMKeyPath)
+	if err != nil {
+		return nil, err
+	}
+	rec.ID, rec.Required = "dkim", true
+	return rec, nil
+}
+
+// nextDKIMRecord returns the record of the key that waits to replace the current
+// one, or nil if none does.
+func nextDKIMRecord(domain *repository.Domain) (*dnsRecord, error) {
+	if domain.DKIMNextSelector == nil || domain.DKIMNextKeyPath == nil {
+		return nil, nil
+	}
+	rec, err := keyRecord(domain.Name, *domain.DKIMNextSelector, *domain.DKIMNextKeyPath)
+	if err != nil {
+		return nil, err
+	}
+	rec.ID = "dkim_next"
+	return rec, nil
+}
+
+func keyRecord(domain, selector, keyPath string) (*dnsRecord, error) {
+	pubDER, err := dkim.ReadPublicKey(keyPath)
 	if err != nil {
 		return nil, err
 	}
 	return &dnsRecord{
-		ID: "dkim", Type: "TXT", Required: true,
-		Name:  fmt.Sprintf("%s._domainkey.%s", domain.DKIMSelector, domain.Name),
+		Type:  "TXT",
+		Name:  fmt.Sprintf("%s._domainkey.%s", selector, domain),
 		Value: "v=DKIM1; k=rsa; p=" + base64.StdEncoding.EncodeToString(pubDER),
 	}, nil
 }
