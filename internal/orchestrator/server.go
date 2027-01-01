@@ -261,7 +261,7 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.orch.CurrentPlan() == nil {
+	if plan := s.orch.CurrentPlan(); plan == nil || plan.IsEmpty() {
 		s.respondError(w, http.StatusBadRequest, "NO_PLAN", "No plan available; run POST /internal/plan first")
 		return
 	}
