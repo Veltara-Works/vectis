@@ -53,6 +53,10 @@ type Service struct {
 	tombstones *repository.ErasureTombstoneRepo
 	mailRoot   string // base of the Maildir tree, e.g. /var/vectis/mail
 	logger     *slog.Logger
+
+	// RemoveWebmail deletes what the webmail keeps about an address (contacts,
+	// signature, settings) and reports whether there was anything. nil: no webmail.
+	RemoveWebmail func(ctx context.Context, address string) (bool, error)
 }
 
 // NewService builds a DSAR service. mailRoot is the on-disk base of the Maildir
@@ -446,6 +450,7 @@ type EraseResult struct {
 	Aliases         int64  `json:"aliases_deleted"`
 	MailboxDeleted  bool   `json:"mailbox_deleted"`
 	MaildirRemoved  bool   `json:"maildir_removed"`
+	WebmailRemoved  bool   `json:"webmail_removed"`        // contacts, signature and settings
 	AdminRetained   bool   `json:"admin_account_retained"` // a same-address operator account was left in place
 	TombstoneID     string `json:"tombstone_id"`
 }
@@ -454,7 +459,8 @@ type EraseResult struct {
 // the erasure survives a backup restore. erasedBy is the super-admin's UUID
 // (API) or nil (operator CLI). Returns ErrSubjectNotFound if no mailbox exists.
 //
-// Scope: mailbox, its on-disk mail and filter rules, its message metadata and its aliases. A
+// Scope: mailbox, its on-disk mail and filter rules, its webmail contacts and settings, its
+// message metadata and its aliases. A
 // separate admin/operator account that happens to share the address is NOT
 // auto-deleted (that could lock the operator out of their own install); it is
 // reported via AdminRetained for manual review. The audit trail and billing
@@ -470,6 +476,14 @@ func (s *Service) Erase(ctx context.Context, subject string, erasedBy *string) (
 	}
 	res.SubjectEmail = subject
 	res.AdminRetained = r.admin != nil
+
+	// Before the mailbox itself: if the webmail doesn't answer, the erasure can be repeated.
+	// A backup doesn't contain this data, so ReconcileTombstones has nothing to do here.
+	if s.RemoveWebmail != nil {
+		if res.WebmailRemoved, err = s.RemoveWebmail(ctx, r.localPart+"@"+domainOf(r)); err != nil {
+			return res, fmt.Errorf("remove the webmail contacts and settings: %w", err)
+		}
+	}
 
 	// Everything goes, even if a wrong clock has given it a date in the future.
 	counts, err := s.purge(ctx, r, time.Now().AddDate(100, 0, 0))
@@ -494,6 +508,7 @@ func (s *Service) Erase(ctx context.Context, subject string, erasedBy *string) (
 			"aliases_deleted":          res.Aliases,
 			"mailbox_deleted":          res.MailboxDeleted,
 			"maildir_removed":          res.MaildirRemoved,
+			"webmail_removed":          res.WebmailRemoved,
 			"admin_account_retained":   res.AdminRetained,
 			"tombstone_id":             res.TombstoneID,
 		}, nil); err != nil {

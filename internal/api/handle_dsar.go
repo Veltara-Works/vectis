@@ -20,12 +20,16 @@ func (s *Server) dsarService() *dsar.Service {
 	if s.cfg != nil {
 		mailLoc = s.cfg.Dovecot.MailLocation
 	}
-	return dsar.NewService(
+	svc := dsar.NewService(
 		s.domains, s.mailboxes, s.aliases, s.admins, s.messages,
 		s.audit, s.erasureTombstones,
 		dsar.MailRootFromLocation(mailLoc),
 		s.logger.With("component", "dsar"),
 	)
+	svc.RemoveWebmail = func(ctx context.Context, address string) (bool, error) {
+		return s.webmailAccount(ctx, address, true)
+	}
+	return svc
 }
 
 // handleDSARExport streams a GDPR Art.15 access package (zip) for a data

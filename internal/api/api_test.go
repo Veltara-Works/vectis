@@ -41,7 +41,7 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-func setupTestEnv(t *testing.T) *testEnv {
+func setupTestEnv(t *testing.T, change ...func(*api.Config)) *testEnv {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -84,13 +84,17 @@ func setupTestEnv(t *testing.T) *testEnv {
 		t.Fatalf("connect valkey: %v", err)
 	}
 
-	srv := api.New(pool, vk, api.Config{
+	cfg := api.Config{
 		ListenAddr:   ":0",
 		SessionTTL:   24,
 		CookieSecret: "test-secret-32-chars-minimum-1234",
 		Hostname:     "test.example.com",
 		DKIMBasePath: t.TempDir(),
-	}, logger)
+	}
+	for _, c := range change {
+		c(&cfg)
+	}
+	srv := api.New(pool, vk, cfg, logger)
 
 	// Seed a super_admin for tests. The default admin role lacks access to
 	// license / config / orchestrator routes (they require super_admin via

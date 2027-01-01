@@ -92,6 +92,9 @@ func dsarBuild(cmd *cobra.Command) (*dsar.Service, context.Context, context.Canc
 		repository.NewErasureTombstoneRepo(pool),
 		dsar.MailRootFromLocation(cfg.Dovecot.MailLocation), logger,
 	)
+	svc.RemoveWebmail = func(ctx context.Context, address string) (bool, error) {
+		return webmailAccount(ctx, cmd, address, true)
+	}
 	cleanup := func() { pool.Close() }
 	return svc, ctx, cancel, cleanup, nil
 }
@@ -176,8 +179,8 @@ func runDSARErase(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), string(out))
 	} else {
 		fmt.Fprintf(cmd.OutOrStdout(),
-			"Erased %s: %d message rows, %d aliases, mailbox=%t, maildir=%t (tombstone %s)\n",
-			res.SubjectEmail, res.MessageMetadata, res.Aliases, res.MailboxDeleted, res.MaildirRemoved, res.TombstoneID)
+			"Erased %s: %d message rows, %d aliases, mailbox=%t, maildir=%t, webmail=%t (tombstone %s)\n",
+			res.SubjectEmail, res.MessageMetadata, res.Aliases, res.MailboxDeleted, res.MaildirRemoved, res.WebmailRemoved, res.TombstoneID)
 		if res.AdminRetained {
 			fmt.Fprintf(cmd.OutOrStdout(),
 				"Note: an operator/admin account shares this address and was left in place — review and remove it manually if required.\n")

@@ -12,6 +12,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -182,13 +183,27 @@ func TestDSARExportEraseReconcile(t *testing.T) {
 		}
 	}
 
+	// --- Erase, while the webmail doesn't answer: it can be repeated ---
+	svc.RemoveWebmail = func(context.Context, string) (bool, error) { return false, errors.New("no answer") }
+	if _, err := svc.Erase(ctx, subject, nil); err == nil {
+		t.Error("erase without an answer from the webmail: no error")
+	}
+	if mb2, _ := mailboxes.GetByEmail(ctx, dom.ID, localPart); mb2 == nil {
+		t.Fatal("the mailbox is gone, so the erasure can't be repeated")
+	}
+
 	// --- Erase ---
+	var asked string
+	svc.RemoveWebmail = func(_ context.Context, address string) (bool, error) { asked = address; return true, nil }
 	res, err := svc.Erase(ctx, subject, nil)
 	if err != nil {
 		t.Fatalf("erase: %v", err)
 	}
 	if res.MessageMetadata != 2 || res.Aliases != 1 || !res.MailboxDeleted || !res.MaildirRemoved {
 		t.Fatalf("unexpected erase result: %+v", res)
+	}
+	if !res.WebmailRemoved || asked != localPart+"@"+dom.Name {
+		t.Errorf("webmail data: removed %v for %q", res.WebmailRemoved, asked)
 	}
 	if res.TombstoneID == "" {
 		t.Fatal("erase did not record a tombstone")

@@ -170,7 +170,15 @@ func (s *Server) handleSCIMCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The identity provider can't be asked, and the new user may be somebody else.
-	stored, lerr := maildir.HasStored(mailRoot, domain.Name, localPart)
+	stored, lerr := s.webmailAccount(r.Context(), localPart+"@"+domain.Name, false)
+	if lerr != nil {
+		s.logger.Error("scim: look for webmail data of an earlier mailbox failed", "error", lerr)
+		scim.WriteError(w, http.StatusServiceUnavailable, "", webmailUnavailableMsg(localPart+"@"+domain.Name)+" Try again in a minute.")
+		return
+	}
+	if !stored {
+		stored, lerr = maildir.HasStored(mailRoot, domain.Name, localPart)
+	}
 	if lerr != nil {
 		s.logger.Error("scim: look for the mail of an earlier mailbox failed", "error", lerr)
 		scim.WriteError(w, http.StatusInternalServerError, "", "Internal error")

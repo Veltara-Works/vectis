@@ -95,14 +95,17 @@ func newOrchestratorClient(cmd *cobra.Command) (*orchestrator.Client, error) {
 
 	// When running on the host, talk to localhost; inside Docker, use the service name.
 	baseURL := "http://localhost:8081"
+	if insideAPIContainer() {
+		baseURL = "http://orchestrator:8081"
+	}
 	if os.Getenv("VECTIS_ORCHESTRATOR_URL") != "" {
 		baseURL = os.Getenv("VECTIS_ORCHESTRATOR_URL")
 	}
 
 	// Prefer mTLS if cert directory is configured.
 	if secrets.Orchestrator.MTLSCertDir != "" {
-		if baseURL == "http://localhost:8081" {
-			baseURL = "https://localhost:8081"
+		if os.Getenv("VECTIS_ORCHESTRATOR_URL") == "" {
+			baseURL = strings.Replace(baseURL, "http://", "https://", 1)
 		}
 		tlsCfg, err := vectistls.NewClientTLSConfig(secrets.Orchestrator.MTLSCertDir)
 		if err != nil {

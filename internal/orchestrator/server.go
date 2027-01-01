@@ -117,6 +117,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/apply", s.handleApply)
 			r.Post("/rollback", s.handleRollback)
 			r.Post("/reload", s.handleReload)
+			r.Post("/webmail/account", s.handleWebmailAccount)
 			r.Post("/recreate/begin", s.handleRecreateBegin)
 			r.Post("/recreate/cancel", s.handleRecreateCancel)
 			r.Post("/recreate", s.handleRecreate)

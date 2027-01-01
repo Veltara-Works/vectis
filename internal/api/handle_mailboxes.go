@@ -39,8 +39,8 @@ type createMailboxRequest struct {
 	DisplayName *string `json:"display_name,omitempty"`
 	QuotaMB     *int    `json:"quota_mb,omitempty"`
 
-	// ExistingMail says what happens to mail an earlier mailbox with this address
-	// left on the disk: "delete", or "keep" to give it to the new mailbox.
+	// ExistingMail says what happens to the mail, filter rules and webmail data an
+	// earlier mailbox with this address left: "delete", or "keep" to give it to the new mailbox.
 	ExistingMail string `json:"existing_mail,omitempty"`
 }
 
@@ -379,7 +379,7 @@ func (s *Server) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
 	// Purge the on-disk Maildir so a delete is a complete erasure (P5-H1).
 	// The DB row is gone, but mail content + sieve under
 	// /var/vectis/mail/{domain}/{local_part} would otherwise survive.
-	maildirPurged := false
+	maildirPurged, webmailRemoved := false, false
 	if domain, derr := s.domains.GetByID(r.Context(), mb.DomainID); derr == nil && domain != nil {
 		// A row from before validLocalPart can still hold an unsafe name. Its
 		// path may be someone else's mail, so leave the disk alone.
@@ -390,6 +390,12 @@ func (s *Server) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
 		} else {
 			maildirPurged = true
 		}
+		// The next mailbox with this address must not get the contacts either.
+		if _, werr := s.webmailAccount(r.Context(), mb.LocalPart+"@"+domain.Name, true); werr != nil {
+			s.logger.Error("webmail data not deleted after mailbox delete", "mailbox_id", mailboxID, "error", werr)
+		} else {
+			webmailRemoved = true
+		}
 	} else {
 		s.logger.Warn("maildir purge skipped: domain lookup failed", "domain_id", mb.DomainID, "error", derr)
 	}
@@ -397,9 +403,13 @@ func (s *Server) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
 	adminID := getAdminID(r.Context())
 	ip := clientIP(r)
 	s.audit.Log(r.Context(), &adminID, "mailbox.delete", "mailbox", &mailboxID,
-		map[string]any{"maildir_purged": maildirPurged}, &ip)
+		map[string]any{"maildir_purged": maildirPurged, "webmail_removed": webmailRemoved}, &ip)
 
-	respond(w, r, http.StatusOK, map[string]string{"message": "Mailbox deleted"})
+	msg := map[string]string{"message": "Mailbox deleted"}
+	if !webmailRemoved {
+		msg["warning"] = "The webmail didn't answer, so the contacts and settings of this mailbox may still be there. If the address is used again, Vectis asks what to do with them."
+	}
+	respond(w, r, http.StatusOK, msg)
 }
 
 // deliverWelcomeEmail writes a welcome message directly into the Maildir/new/

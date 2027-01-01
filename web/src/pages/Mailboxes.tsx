@@ -113,10 +113,11 @@ export default function MailboxesPage() {
   }
 
   const handleDelete = async (id: string, localPart: string) => {
-    if (!confirm(`Delete mailbox ${localPart}@${domainName}? This cannot be undone.`)) return
+    if (!confirm(`Delete mailbox ${localPart}@${domainName} with all its mail, filter rules, and webmail contacts and settings? This cannot be undone.`)) return
     try {
-      await api.deleteMailbox(id)
+      const answer = await api.deleteMailbox(id)
       setSuccess(`Mailbox ${localPart}@${domainName} deleted`)
+      if (answer?.warning) setError(answer.warning)
       setImpersonation(null)
       setResetTarget(null)
       api.listMailboxes(selectedDomain).then(m => setMailboxes(m || [])).catch(() => setMailboxes([]))

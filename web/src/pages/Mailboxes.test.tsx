@@ -150,6 +150,7 @@ describe('MailboxesPage', () => {
     await user.click(screen.getByText('Create Mailbox'))
 
     expect(await screen.findByRole('alert')).toHaveTextContent('earlier mailbox bob@test.com')
+    expect(screen.getByRole('alert')).toHaveTextContent('webmail contacts')
     // The answer is for this address only.
     await user.type(name, 'by')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
@@ -158,6 +159,19 @@ describe('MailboxesPage', () => {
 
     expect(await screen.findByText('Mailbox bob@test.com created')).toBeInTheDocument()
     expect(mockApi.createMailbox).toHaveBeenLastCalledWith('d1', 'bob', 'SecurePass123!', undefined, 1024, 'delete')
+  })
+
+  it('says so when the webmail contacts of a deleted mailbox may still be there', async () => {
+    mockApi.listDomains.mockResolvedValue([domain] as never)
+    mockApi.listMailboxes.mockResolvedValue([mailbox] as never)
+    mockApi.deleteMailbox.mockResolvedValue({ message: 'Mailbox deleted', warning: "The webmail didn't answer" })
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<MailboxesPage />)
+    await userEvent.setup().click(await screen.findByText('Delete'))
+    expect(await screen.findByText("The webmail didn't answer")).toBeInTheDocument()
+    expect(screen.getByText('Mailbox admin@test.com deleted')).toBeInTheDocument()
+    expect(confirmSpy.mock.calls[0][0]).toContain('webmail contacts and settings')
+    confirmSpy.mockRestore()
   })
 
   it('suspends sending for an active mailbox', async () => {
