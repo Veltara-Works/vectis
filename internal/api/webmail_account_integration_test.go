@@ -244,3 +244,59 @@ func TestDSARExportDownload(t *testing.T) {
 		t.Errorf("export that breaks off: the client got %d bytes and no error", len(data))
 	}
 }
+
+// Deleting a lot of mail can take longer than the server gives other answers, and it is
+// finished even if the caller hangs up.
+func TestSlowMailboxDelete(t *testing.T) {
+	const writeTimeout = 300 * time.Millisecond
+	started := make(chan struct{}, 4)
+	orch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Action string }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Action == "remove" {
+			started <- struct{}{}
+			time.Sleep(2 * writeTimeout)
+		}
+		fmt.Fprint(w, `{"data":{"found":true}}`)
+	}))
+	t.Cleanup(orch.Close)
+	env := setupTestEnv(t, func(c *api.Config) { c.OrchestratorURL, c.OrchestratorToken = orch.URL, "tok" })
+	domainID, _ := seedDomain(t, env)
+	srv := httptest.NewUnstartedServer(env.handler)
+	srv.Config.WriteTimeout = writeTimeout
+	srv.Start()
+	t.Cleanup(srv.Close)
+	for _, hangUp := range []bool{false, true} {
+		var id string
+		if err := env.pool.QueryRow(context.Background(), `INSERT INTO mailboxes (id, domain_id, local_part, password_hash) VALUES (gen_random_uuid(), $1, 'bob', 'x') RETURNING id`, domainID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		if hangUp {
+			go func() { <-started; cancel() }()
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, srv.URL+"/api/v1/mailboxes/"+id, nil)
+		req.AddCookie(&http.Cookie{Name: "vectis_session", Value: env.cookie})
+		req.Header.Set("X-Confirm-Delete", "true")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+		if !hangUp {
+			<-started
+			if err != nil || resp.StatusCode != 200 {
+				t.Errorf("slow delete: got %v %v, want an answer", resp, err)
+			}
+		}
+		cancel()
+		logged := 0
+		for i := 0; i < 100 && logged == 0; i++ {
+			_ = env.pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_log WHERE action = 'mailbox.delete' AND resource_id = $1 AND (details->>'webmail_removed')::boolean`, id).Scan(&logged)
+			time.Sleep(20 * time.Millisecond)
+		}
+		if logged != 1 {
+			t.Errorf("hang up %v: the deletion isn't in the audit log", hangUp)
+		}
+	}
+}

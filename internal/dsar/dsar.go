@@ -211,6 +211,7 @@ type ExportSummary struct {
 	MailFiles       int    `json:"mail_files"`
 	Aliases         int    `json:"aliases"`
 	Bytes           int64  `json:"bytes"`
+	Filters         int    `json:"filters"`                     // mail filter scripts
 	Webmail         bool   `json:"webmail"`                     // webmail.json is in the export
 	WebmailOff      bool   `json:"webmail_off,omitempty"`       // webmail data may exist that can't be read now
 	WebmailTooLarge bool   `json:"webmail_too_large,omitempty"` // it is not in the export
@@ -230,7 +231,8 @@ func (s *Service) SubjectHasMailbox(ctx context.Context, subject string) (bool, 
 
 // Export writes a DSAR access package (zip) for subject to w. The zip contains
 // account.json (Art.15 metadata), webmail.json (contacts, signatures and settings of the
-// webmail, if there are any) and the subject's raw message files under messages/.
+// webmail, if there are any), the mail filter rules under filters/ and the subject's raw
+// message files under messages/.
 // Returns ErrSubjectNotFound if the subject has no mailbox, and ErrWebmailUnavailable,
 // before anything is written, if the webmail doesn't answer.
 // requestedBy is the super-admin's UUID (API) or nil (operator CLI).
@@ -276,6 +278,16 @@ func (s *Service) Export(ctx context.Context, subject string, requestedBy *strin
 			account["notes"] = append(notes, "Webmail is switched off on this server. If the subject used it before, its database still has contacts and settings that are not in this export.")
 		}
 	}
+	if dir := s.maildirPath(r); dir != "" {
+		n, active, err := addFilters(zw, filepath.Dir(dir))
+		if err != nil {
+			return sum, err
+		}
+		sum.Filters = n
+		if n > 0 {
+			account["mail_filters"] = map[string]any{"files": n, "active": active}
+		}
+	}
 	if err := writeJSONEntry(zw, "account.json", account); err != nil {
 		return sum, err
 	}
@@ -308,7 +320,7 @@ func (s *Service) Export(ctx context.Context, subject string, requestedBy *strin
 	// string, which would fail the audit_log.admin_id UUID FK).
 	if s.audit != nil {
 		if err := s.audit.Log(ctx, requestedBy, "dsar.export", "data_subject", nil, map[string]any{
-			"subject": subject, "messages": sum.Messages, "mail_files": sum.MailFiles, "aliases": sum.Aliases, "webmail": sum.Webmail, "webmail_too_large": sum.WebmailTooLarge,
+			"subject": subject, "messages": sum.Messages, "mail_files": sum.MailFiles, "aliases": sum.Aliases, "filters": sum.Filters, "webmail": sum.Webmail, "webmail_too_large": sum.WebmailTooLarge,
 		}, nil); err != nil {
 			s.logger.Warn("dsar: failed to audit export", "error", err)
 		}
@@ -389,6 +401,7 @@ func (s *Service) buildAccount(r *resolved, msgs []repository.Message, aliases [
 		},
 		"notes": []string{
 			"Full message bodies for this subject are included as raw RFC 5322 files under messages/.",
+			"Mail filter rules, if there are any, are included as Sieve scripts under filters/. mail_filters.active is the one in use.",
 			"Engagement tracking events are excluded: their IP/user-agent rows are personal data of the message recipients, not of this subject.",
 			"Password hashes, TOTP secrets and federated subject identifiers are withheld as they are credentials, not subject-access data.",
 		},
@@ -408,6 +421,7 @@ func disclosure() map[string]any {
 			"Message metadata (sender, recipients, subject, size, status, timestamps)",
 			"Message content (the mailbox's stored mail)",
 			"Aliases that forward to or from the subject",
+			"Mail filter rules",
 			"Webmail data (contacts, signatures, saved replies and settings)",
 		},
 		"recipients": "Message recipients and their mail providers; spam/deliverability services configured by the operator.",
@@ -435,6 +449,55 @@ func (s *Service) addMaildir(zw *zip.Writer, maildir string) (files int, bytes i
 		}
 	}
 	return x.files, x.bytes, nil
+}
+
+// addFilters writes the subject's mail filter rules into the zip under filters/, and
+// returns how many there are and the name of the one in use. userDir is the folder
+// with the Maildir; Dovecot keeps the rules next to it in sieve/, and the link
+// .dovecot.sieve points to the one in use.
+func addFilters(zw *zip.Writer, userDir string) (files int, active string, err error) {
+	entries, err := os.ReadDir(filepath.Join(userDir, "sieve"))
+	if err != nil && !os.IsNotExist(err) {
+		return 0, "", fmt.Errorf("read mail filter rules: %w", err)
+	}
+	add := func(name, zipAs string) error {
+		f, err := os.Open(filepath.Join(userDir, name))
+		if os.IsNotExist(err) {
+			return nil // deleted since the export began
+		}
+		if err != nil {
+			return fmt.Errorf("open mail filter rules: %w", err)
+		}
+		defer f.Close()
+		if _, err := copyFileToZip(zw, f, "filters/"+zipAs); err != nil {
+			return err
+		}
+		files++
+		return nil
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".sieve") {
+			continue
+		}
+		if err := add(filepath.Join("sieve", e.Name()), zipName(e.Name())); err != nil {
+			return files, "", err
+		}
+	}
+	const inUse = ".dovecot.sieve"
+	info, err := os.Lstat(filepath.Join(userDir, inUse))
+	switch {
+	case os.IsNotExist(err):
+		return files, "", nil
+	case err != nil:
+		return files, "", fmt.Errorf("read mail filter rules: %w", err)
+	case info.Mode().IsRegular(): // written by hand, not by a mail program
+		return files, "dovecot.sieve", add(inUse, "dovecot.sieve")
+	}
+	target, err := os.Readlink(filepath.Join(userDir, inUse))
+	if err != nil {
+		return files, "", fmt.Errorf("read mail filter rules: %w", err)
+	}
+	return files, zipName(filepath.Base(target)), nil
 }
 
 // mailFile identifies a message whatever its name is: Dovecot moves and copies

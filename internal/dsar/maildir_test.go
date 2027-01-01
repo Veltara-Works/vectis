@@ -125,3 +125,49 @@ func TestAddMaildirMovedMeanwhile(t *testing.T) {
 		t.Errorf("second round: got %d messages, %v, want 3", x.files, x.names)
 	}
 }
+
+func TestAddFilters(t *testing.T) {
+	dir := t.TempDir()
+	check := func(what string, want []string, wantActive string) {
+		t.Helper()
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		n, active, err := addFilters(zw, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw.Close()
+		zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, f := range zr.File {
+			names = append(names, f.Name)
+		}
+		if !slices.Equal(names, want) || n != len(want) || active != wantActive {
+			t.Errorf("%s: got %q, %d, active %q", what, names, n, active)
+		}
+	}
+	write := func(name string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("keep;"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("no rules", nil, "")
+	for _, name := range []string{"sieve/a.sieve", "sieve/b.sieve", "sieve/a.svbin", "sieve/tmp/c.sieve"} {
+		write(name)
+	}
+	link := filepath.Join(dir, ".dovecot.sieve")
+	if err := os.Symlink("sieve/b.sieve", link); err != nil {
+		t.Fatal(err)
+	}
+	check("two scripts", []string{"filters/a.sieve", "filters/b.sieve"}, "b.sieve")
+	os.Remove(link)
+	write(".dovecot.sieve")
+	check("a file instead of the link", []string{"filters/a.sieve", "filters/b.sieve", "filters/dovecot.sieve"}, "dovecot.sieve")
+}

@@ -109,7 +109,9 @@ func (s *Server) handleDSARErase(w http.ResponseWriter, r *http.Request) {
 	}
 
 	adminID := getAdminID(r.Context())
-	res, err := s.dsarService().Erase(r.Context(), req.Subject, &adminID)
+	slowAnswer(w)
+	// Once begun, it is finished, even if the caller hangs up.
+	res, err := s.dsarService().Erase(context.WithoutCancel(r.Context()), req.Subject, &adminID)
 	if err != nil {
 		if errors.Is(err, dsar.ErrSubjectNotFound) {
 			respondError(w, r, http.StatusNotFound, "NOT_FOUND", "No mailbox found for that subject")

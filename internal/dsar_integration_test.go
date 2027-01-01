@@ -194,6 +194,7 @@ func TestDSARExportEraseReconcile(t *testing.T) {
 	want := map[string]bool{
 		"account.json":                        false,
 		"webmail.json":                        false,
+		"filters/rules.sieve":                 false,
 		"messages/cur/1700000000.M1.host.eml": false,
 		"messages/new/1700000001.M2.host.eml": false,
 
