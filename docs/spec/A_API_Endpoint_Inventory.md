@@ -219,12 +219,14 @@ Domains, mailboxes and aliases are stored in lower case, whatever the request sa
 |--------|----------|---------|------|
 | GET | /api/v1/admins | List admins | session |
 | POST | /api/v1/admins | Create admin (`email`, `password`, `role`, `domain_ids`, `totp_code`) | super |
-| PATCH | /api/v1/admins/{adminID} | Update admin (`email`, `role`, `password`, `domain_ids`, `revoke_api_keys`, `totp_code`) | super |
+| PATCH | /api/v1/admins/{adminID} | Update admin (`email`, `role`, `password`, `current_password`, `domain_ids`, `revoke_api_keys`, `totp_code`) | super |
 | DELETE | /api/v1/admins/{adminID} | Delete admin (header `X-Confirm-Delete: true`; body `totp_code`) | super |
 
 The Edit modal handles email + role + password + (when actor has TOTP enabled) a TOTP code in a single PATCH. There is no separate password-reset endpoint for admins — super_admin sets new password directly.
 
 `totp_code` is the acting admin's own code, needed if they have TOTP enabled (A.3). The body of the DELETE may be left out otherwise.
+
+`current_password` is needed when admins change their own `password` or `email`, also with an API key: 400 `CURRENT_PASSWORD_REQUIRED` or `CURRENT_PASSWORD_INVALID`, and after 10 wrong ones in 15 minutes 429 `RATE_LIMITED`. Changing another admin doesn't need it.
 
 A new password signs the admin out everywhere (A.3). A new email address ends unused reset links, which went to the old one. `"revoke_api_keys": true` revokes all of the admin's API keys, with or without a new password; the response then has `revoked_api_keys`, the number of keys that were active.
 

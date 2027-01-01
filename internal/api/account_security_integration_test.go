@@ -168,7 +168,7 @@ func TestPasswordChange_OwnBrowserStaysSignedIn(t *testing.T) {
 	}
 	this := loginCookie(t, env, admin.Email, "test-password")
 
-	resp := env.doAs(t, this, "PATCH", "/api/v1/admins/"+env.adminID, `{"password":"a-brand-new-password"}`)
+	resp := env.doAs(t, this, "PATCH", "/api/v1/admins/"+env.adminID, `{"password":"a-brand-new-password","current_password":"test-password"}`)
 	resp.Body.Close()
 	renewed := newSession(resp)
 	if resp.StatusCode != 200 || renewed == "" || !signedIn(t, env, renewed) {
@@ -181,7 +181,7 @@ func TestPasswordChange_OwnBrowserStaysSignedIn(t *testing.T) {
 	// With an API key there is no browser to sign in.
 	key, _ := mintKey(t, env, nil)
 	env.cookie = ""
-	resp = env.doRequestWithHeader(t, "PATCH", "/api/v1/admins/"+env.adminID, `{"password":"another-new-password"}`, "Authorization", "Bearer "+key)
+	resp = env.doRequestWithHeader(t, "PATCH", "/api/v1/admins/"+env.adminID, `{"password":"another-new-password","current_password":"a-brand-new-password"}`, "Authorization", "Bearer "+key)
 	resp.Body.Close()
 	if resp.StatusCode != 200 || newSession(resp) != "" {
 		t.Errorf("with an API key: status %d, new session %q; want 200 and none", resp.StatusCode, newSession(resp))
@@ -189,6 +189,50 @@ func TestPasswordChange_OwnBrowserStaysSignedIn(t *testing.T) {
 	if signedIn(t, env, renewed) {
 		t.Error("the session survived the second password change")
 	}
+}
+
+// Admins need their current password to change it, or the address that reset links go to.
+func TestOwnPasswordAndAddressNeedTheCurrentPassword(t *testing.T) {
+	env := setupTestEnv(t)
+	address := fmt.Sprintf("me-%s@test.local", env.adminID[:8])
+	patch := func(id, body string) (int, string) {
+		return statusAndCode(t, env.doRequest(t, "PATCH", "/api/v1/admins/"+id, body))
+	}
+	expect := func(what string, status int, code string, wantStatus int, wantCode string) {
+		t.Helper()
+		if status != wantStatus || code != wantCode {
+			t.Errorf("%s: got %d %s, want %d %s", what, status, code, wantStatus, wantCode)
+		}
+	}
+	for _, change := range []string{`"password":"a-brand-new-password"`, fmt.Sprintf(`"email":%q`, address)} {
+		status, code := patch(env.adminID, "{"+change+"}")
+		expect(change, status, code, 400, "CURRENT_PASSWORD_REQUIRED")
+		status, code = patch(env.adminID, "{"+change+`,"current_password":"wrong-password"}`)
+		expect(change+" with a wrong password", status, code, 400, "CURRENT_PASSWORD_INVALID")
+	}
+	status, code := patch(env.adminID, `{"role":"super_admin"}`)
+	expect("something else", status, code, 200, "")
+	status, code = patch(env.adminID, fmt.Sprintf(`{"email":%q,"current_password":"test-password"}`, address))
+	expect("address with the right password", status, code, 200, "")
+	status, code = patch(env.adminID, fmt.Sprintf(`{"email":%q,"role":"super_admin"}`, address))
+	expect("the same address again", status, code, 200, "")
+
+	// Another admin's password doesn't need it.
+	other, err := repository.NewAdminRepo(env.pool).Create(context.Background(), repository.AdminCreate{
+		Email: "other-" + address, PasswordHash: "x", Role: "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { env.pool.Exec(context.Background(), `DELETE FROM admins WHERE id = $1`, other.ID) })
+	status, code = patch(other.ID, `{"password":"a-brand-new-password"}`)
+	expect("another admin", status, code, 200, "")
+
+	// Guessing ends after ten tries, even with the right password.
+	for i := 0; i < 10; i++ {
+		patch(env.adminID, `{"password":"a-brand-new-password","current_password":"wrong-password"}`)
+	}
+	status, code = patch(env.adminID, `{"password":"a-brand-new-password","current_password":"test-password"}`)
+	expect("after ten wrong passwords", status, code, 429, "RATE_LIMITED")
 }
 
 func TestPasswordReset_SignsTheAdminOutEverywhere(t *testing.T) {
@@ -234,7 +278,7 @@ func meanwhile(t *testing.T, env *testEnv, event, condition, statement string) {
 func TestPasswordChange_FailedUpdateKeepsThisBrowserSignedIn(t *testing.T) {
 	env := setupTestEnv(t)
 	meanwhile(t, env, "UPDATE ON admins", "OLD.password_hash <> NEW.password_hash", `RAISE EXCEPTION 'test'`)
-	resp := env.doRequest(t, "PATCH", "/api/v1/admins/"+env.adminID, `{"password":"a-brand-new-password"}`)
+	resp := env.doRequest(t, "PATCH", "/api/v1/admins/"+env.adminID, `{"password":"a-brand-new-password","current_password":"test-password"}`)
 	resp.Body.Close()
 	if resp.StatusCode != 500 || !signedIn(t, env, newSession(resp)) {
 		t.Errorf("status %d, new session %q; want 500 and still signed in", resp.StatusCode, newSession(resp))
@@ -516,7 +560,7 @@ func TestPasswordChange_EndsPendingSignIn(t *testing.T) {
 	secret := enrolTOTP(t, env)
 	pending := env.startTOTP(t)
 	codes := totpCodes(t, secret)
-	resp := env.doRequest(t, "PATCH", "/api/v1/admins/"+env.adminID, fmt.Sprintf(`{"password":"a-brand-new-password","totp_code":%q}`, codes[1]))
+	resp := env.doRequest(t, "PATCH", "/api/v1/admins/"+env.adminID, fmt.Sprintf(`{"password":"a-brand-new-password","current_password":"test-password","totp_code":%q}`, codes[1]))
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("change password: status %d, want 200", resp.StatusCode)

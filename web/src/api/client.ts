@@ -371,7 +371,7 @@ export const api = {
   // totp_code: your own current code, needed if you have TOTP enabled.
   createAdmin: (email: string, password: string, role?: string, totp_code?: string) =>
     request<{ id: string; email: string; role: string }>('POST', '/admins', { email, password, role, totp_code }),
-  updateAdmin: (id: string, patch: { email?: string; password?: string; role?: string; domain_ids?: string[]; revoke_api_keys?: boolean; totp_code?: string }) =>
+  updateAdmin: (id: string, patch: { email?: string; password?: string; role?: string; domain_ids?: string[]; revoke_api_keys?: boolean; totp_code?: string; current_password?: string }) =>
     request<{ id: string; email: string; role: string; totp_enabled: boolean; created_at: string; last_login_at?: string; revoked_api_keys?: number }>('PATCH', `/admins/${id}`, patch),
   deleteAdmin: (id: string, totp_code?: string) =>
     request<void>('DELETE', `/admins/${id}`, totp_code ? { totp_code } : undefined, { 'X-Confirm-Delete': 'true' }),

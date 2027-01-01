@@ -119,11 +119,30 @@ describe('AdminsPage', () => {
     const row = await editPassword({ id: 'self', email: 'me@test.com' })
     mockApi.updateAdmin.mockResolvedValue(row)
     expect(screen.getByText(/signs you out everywhere except here/)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Your current password'), { target: { value: 'my-old-password' } })
 
     fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }))
 
     expect(await screen.findByText(/You stay signed in here/)).toBeInTheDocument()
-    expect(mockApi.updateAdmin).toHaveBeenCalledWith('self', { password: 'brand-new-password-123' })
+    expect(mockApi.updateAdmin).toHaveBeenCalledWith('self', { password: 'brand-new-password-123', current_password: 'my-old-password' })
+  })
+
+  it('asks for the current password only for your own password or address', async () => {
+    mockApi.listAdmins.mockResolvedValue([
+      { id: 'self', email: 'me@test.com', role: 'super_admin', totp_enabled: false, created_at: '2026-01-01' },
+      { id: '42', email: 'other@test.com', role: 'admin', totp_enabled: false, created_at: '2026-01-01' },
+    ])
+    render(<AdminsPage />)
+    await screen.findByText('other@test.com')
+
+    fireEvent.click(screen.getAllByRole('button', { name: /^Edit$/ })[0])
+    expect(screen.queryByLabelText('Your current password')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByDisplayValue('me@test.com'), { target: { value: 'new@test.com' } })
+    expect(screen.getByLabelText('Your current password')).toBeRequired()
+
+    fireEvent.click(screen.getAllByRole('button', { name: /^Edit$/ })[1])
+    fireEvent.change(screen.getByDisplayValue('other@test.com'), { target: { value: 'new@test.com' } })
+    expect(screen.queryByLabelText('Your current password')).not.toBeInTheDocument()
   })
 
   it('generates a password and puts it in the field', async () => {

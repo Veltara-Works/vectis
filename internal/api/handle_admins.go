@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/Veltara-Works/vectis/internal/auth"
+	"github.com/Veltara-Works/vectis/internal/ratelimit"
 	"github.com/Veltara-Works/vectis/internal/repository"
 )
 
@@ -183,6 +184,9 @@ type updateAdminRequest struct {
 	DomainIDs []string `json:"domain_ids,omitempty"`
 	TOTPCode  string   `json:"totp_code,omitempty"`
 
+	// CurrentPassword is needed when admins change their own password or email address.
+	CurrentPassword string `json:"current_password,omitempty"`
+
 	RevokeAPIKeys bool `json:"revoke_api_keys,omitempty"`
 }
 
@@ -224,6 +228,35 @@ func (s *Server) requireTOTPIfEnabled(w http.ResponseWriter, r *http.Request, co
 		return false
 	}
 	return s.acceptTOTPCode(w, r, acting, code, totpActionLimitKey(acting.ID), "auth.totp.check")
+}
+
+// ownPasswordLimitKey counts wrong current passwords of an admin who is signed in.
+func ownPasswordLimitKey(adminID string) string { return "ratelimit:own-password:" + adminID }
+
+// requireCurrentPassword checks the current password of admins who change their own
+// password or email address. The address counts too, because password reset links go
+// there. Returns true if the request should proceed.
+func (s *Server) requireCurrentPassword(w http.ResponseWriter, r *http.Request, admin *repository.Admin, password string) bool {
+	if password == "" {
+		respondError(w, r, http.StatusBadRequest, "CURRENT_PASSWORD_REQUIRED",
+			"To change your own password or email address, include your current password (current_password)")
+		return false
+	}
+	key := ownPasswordLimitKey(admin.ID)
+	if !s.rateLimitOK(w, r, key, totpAcctRateLimit, totpAcctRateWindow, "RATE_LIMITED") {
+		return false
+	}
+	if ok, err := auth.VerifyPassword(password, admin.PasswordHash); err != nil || !ok {
+		ip := clientIP(r)
+		s.audit.Log(r.Context(), &admin.ID, "auth.password.check", "admin", &admin.ID,
+			map[string]any{"success": false, "ip": ip}, &ip)
+		respondError(w, r, http.StatusBadRequest, "CURRENT_PASSWORD_INVALID", "The current password is wrong")
+		return false
+	}
+	if err := ratelimit.Reset(r.Context(), s.vk, key); err != nil {
+		s.logger.Warn("reset current-password attempt count failed", "error", err)
+	}
+	return true
 }
 
 // --- PATCH /api/v1/admins/{adminID} ---
@@ -320,6 +353,11 @@ func (s *Server) handleUpdateAdmin(w http.ResponseWriter, r *http.Request) {
 	if willBeDomainAdmin && req.DomainIDs != nil && len(req.DomainIDs) == 0 {
 		respondError(w, r, http.StatusBadRequest, "MISSING_DOMAINS",
 			"domain_ids cannot be empty for a domain_admin")
+		return
+	}
+
+	changesSignIn := req.Password != nil || (req.Email != nil && *req.Email != target.Email)
+	if target.ID == getAdminID(r.Context()) && changesSignIn && !s.requireCurrentPassword(w, r, target, req.CurrentPassword) {
 		return
 	}
 
