@@ -15,12 +15,16 @@ import (
 
 // Domain represents a mail domain.
 type Domain struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	Active          bool     `json:"active"`
-	DKIMEnabled     bool     `json:"dkim_enabled"`
-	DKIMSelector    string   `json:"dkim_selector"`
-	DKIMKeyPath     *string  `json:"dkim_key_path,omitempty"`
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	Active       bool    `json:"active"`
+	DKIMEnabled  bool    `json:"dkim_enabled"`
+	DKIMSelector string  `json:"dkim_selector"`
+	DKIMKeyPath  *string `json:"dkim_key_path,omitempty"`
+	// The key that will replace the current one once its DNS record is published.
+	DKIMNextSelector *string `json:"dkim_next_selector,omitempty"`
+	DKIMNextKeyPath  *string `json:"-"`
+
 	SpamThreshold   *float64 `json:"spam_threshold,omitempty"` // column spam_threshold_override (000024); nil = config.yaml
 	RejectThreshold *float64 `json:"reject_threshold,omitempty"`
 	GreylistEnabled *bool    `json:"greylist_enabled,omitempty"`
@@ -128,13 +132,13 @@ func (r *DomainRepo) Create(ctx context.Context, input DomainCreate) (*Domain, e
 // The legacy spam_threshold column is deliberately absent: it was never
 // applied, and only pre-v0.1.50 binaries still read it (dropped in a later
 // release). New rows get its 15.0 default for those readers.
-const domainCols = `id, name, active, dkim_enabled, dkim_selector, dkim_key_path,
+const domainCols = `id, name, active, dkim_enabled, dkim_selector, dkim_key_path, dkim_next_selector, dkim_next_key_path,
 	spam_threshold_override, reject_threshold, greylist_enabled, max_mailboxes, strip_submission_headers, verification_status, verification_token, created_at, updated_at`
 
 // scanDomain scans a row into a Domain struct matching domainCols order.
 func scanDomain(scan func(dest ...any) error) (*Domain, error) {
 	d := &Domain{}
-	err := scan(&d.ID, &d.Name, &d.Active, &d.DKIMEnabled, &d.DKIMSelector, &d.DKIMKeyPath,
+	err := scan(&d.ID, &d.Name, &d.Active, &d.DKIMEnabled, &d.DKIMSelector, &d.DKIMKeyPath, &d.DKIMNextSelector, &d.DKIMNextKeyPath,
 		&d.SpamThreshold, &d.RejectThreshold, &d.GreylistEnabled, &d.MaxMailboxes, &d.StripSubmissionHeaders, &d.VerificationStatus, &d.VerificationToken, &d.CreatedAt, &d.UpdatedAt)
 	return d, err
 }
@@ -385,6 +389,35 @@ func (r *DomainRepo) Update(ctx context.Context, id string, input DomainUpdate) 
 		return nil, nil
 	}
 	return r.GetByID(ctx, id)
+}
+
+// SetNextDKIMKey stores the key that will replace the current one. Returns false
+// if the domain already has one waiting.
+func (r *DomainRepo) SetNextDKIMKey(ctx context.Context, id, selector, keyPath string) (bool, error) {
+	return r.changeNextDKIMKey(ctx, `UPDATE domains SET dkim_next_selector = $2, dkim_next_key_path = $3, updated_at = NOW()
+		WHERE id = $1 AND dkim_next_selector IS NULL`, id, selector, keyPath)
+}
+
+// ActivateNextDKIMKey makes the waiting key the current one. Returns false if the
+// waiting key isn't the one named any more.
+func (r *DomainRepo) ActivateNextDKIMKey(ctx context.Context, id, selector string) (bool, error) {
+	return r.changeNextDKIMKey(ctx, `UPDATE domains SET dkim_selector = dkim_next_selector, dkim_key_path = dkim_next_key_path,
+		dkim_next_selector = NULL, dkim_next_key_path = NULL, updated_at = NOW()
+		WHERE id = $1 AND dkim_next_selector = $2`, id, selector)
+}
+
+// DropNextDKIMKey forgets the waiting key. Returns false if it isn't the one named.
+func (r *DomainRepo) DropNextDKIMKey(ctx context.Context, id, selector string) (bool, error) {
+	return r.changeNextDKIMKey(ctx, `UPDATE domains SET dkim_next_selector = NULL, dkim_next_key_path = NULL, updated_at = NOW()
+		WHERE id = $1 AND dkim_next_selector = $2`, id, selector)
+}
+
+func (r *DomainRepo) changeNextDKIMKey(ctx context.Context, query string, args ...any) (bool, error) {
+	result, err := r.db.Exec(ctx, query, args...)
+	if err != nil {
+		return false, fmt.Errorf("change next DKIM key: %w", err)
+	}
+	return result.RowsAffected() > 0, nil
 }
 
 // Delete removes a domain. Returns false if not found.

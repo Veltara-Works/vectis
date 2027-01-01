@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/Veltara-Works/vectis/internal/auth"
+	"github.com/Veltara-Works/vectis/internal/maildir"
 	"github.com/Veltara-Works/vectis/internal/repository"
 	"github.com/Veltara-Works/vectis/internal/scim"
 )
@@ -166,6 +167,18 @@ func (s *Server) handleSCIMCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if alias != nil {
 		scim.WriteError(w, http.StatusConflict, "uniqueness", mailboxWithoutMailMsg(localPart+"@"+domain.Name))
+		return
+	}
+	// The identity provider can't be asked, and the new user may be somebody else.
+	stored, lerr := maildir.HasStored(mailRoot, domain.Name, localPart)
+	if lerr != nil {
+		s.logger.Error("scim: look for the mail of an earlier mailbox failed", "error", lerr)
+		scim.WriteError(w, http.StatusInternalServerError, "", "Internal error")
+		return
+	}
+	if stored {
+		scim.WriteError(w, http.StatusConflict, "", oldMailMsg(localPart+"@"+domain.Name)+
+			" Create the mailbox in the Vectis dashboard, where you can choose what happens to it.")
 		return
 	}
 

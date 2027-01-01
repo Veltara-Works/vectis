@@ -437,6 +437,17 @@ func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.DKIMSelector != nil {
+		current := s.dkimDomain(w, r)
+		if current == nil {
+			return
+		}
+		if code, problem := s.dkimSelectorProblem(r.Context(), publicDNSResolver, current, *req.DKIMSelector); code != "" {
+			respondError(w, r, http.StatusConflict, code, problem)
+			return
+		}
+	}
+
 	var stripHeaders []string
 	if req.StripSubmissionHeaders.Value != nil {
 		stripHeaders = *req.StripSubmissionHeaders.Value
@@ -470,8 +481,13 @@ func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	s.audit.Log(r.Context(), &adminID, "domain.update", "domain", &domainID, req, &ip)
 
-	if req.touchesRspamdConfig() && s.cfg != nil && s.secrets != nil && s.genDir != "" {
-		s.regenerateRspamdSpamConfig()
+	if s.cfg != nil && s.secrets != nil && s.genDir != "" {
+		if req.touchesRspamdConfig() {
+			s.regenerateRspamdSpamConfig()
+		}
+		if (req.Active != nil || req.DKIMEnabled != nil || req.DKIMSelector != nil) && !s.signWithStoredKeys(w, r) {
+			return
+		}
 	}
 
 	respond(w, r, http.StatusOK, domain)
@@ -568,33 +584,37 @@ func (s *Server) reloadServices(ctx context.Context, actions []engine.ServiceAct
 // reloadRspamd triggers an Rspamd reload via the orchestrator (the api has no
 // docker socket) and logs the outcome. reason is the ServiceAction reason;
 // logCtx is the suffix for the success/failure log lines.
-func (s *Server) reloadRspamd(ctx context.Context, reason, logCtx string) {
+func (s *Server) reloadRspamd(ctx context.Context, reason, logCtx string) error {
+	var failed error
 	for _, r := range s.reloadServices(ctx, []engine.ServiceAction{
 		{Service: "rspamd", Action: "reload", Reason: reason},
 	}) {
 		if !r.Success {
 			s.logger.Warn("rspamd reload failed after "+logCtx, "error", r.Error)
+			failed = fmt.Errorf("reload rspamd: %s", r.Error)
 		} else {
 			s.logger.Info("rspamd reloaded after " + logCtx)
 		}
 	}
+	return failed
 }
 
 // regenerateRspamdDKIMConfig regenerates the Rspamd DKIM signing config from
-// the current domain list and triggers an Rspamd reload (ADR-023).
-func (s *Server) regenerateRspamdDKIMConfig() {
+// the current domain list and triggers an Rspamd reload (ADR-023). Failures are
+// logged here; the error is for callers that have to tell the admin.
+func (s *Server) regenerateRspamdDKIMConfig() error {
 	ctx := context.Background()
 	domains, err := s.domains.List(ctx, nil)
 	if err != nil {
 		s.logger.Warn("failed to list domains for DKIM config regeneration", "error", err)
-		return
+		return err
 	}
 
 	data := engine.NewTemplateData(s.cfg, s.secrets, domains)
 	files, err := engine.Generate(data)
 	if err != nil {
 		s.logger.Warn("failed to generate DKIM config", "error", err)
-		return
+		return err
 	}
 
 	// Write only the DKIM signing config file.
@@ -602,13 +622,13 @@ func (s *Server) regenerateRspamdDKIMConfig() {
 		if f.RelPath == "rspamd/dkim_signing.conf" {
 			if err := engine.WriteFiles(s.genDir, []engine.GeneratedFile{f}); err != nil {
 				s.logger.Warn("failed to write DKIM signing config", "error", err)
-				return
+				return err
 			}
 			break
 		}
 	}
 
-	s.reloadRspamd(ctx, "DKIM config updated", "DKIM config update")
+	return s.reloadRspamd(ctx, "DKIM config updated", "DKIM config update")
 }
 
 // regenerateRspamdSpamConfig rewrites the four per-recipient-domain

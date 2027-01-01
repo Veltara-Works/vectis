@@ -11,6 +11,11 @@ vi.mock('../api/client', () => ({
     updateDomain: vi.fn(),
     deleteDomain: vi.fn(),
     verifyDomain: vi.fn(),
+    dnsRecords: vi.fn(),
+    generateDKIM: vi.fn(),
+    rotateDKIM: vi.fn(),
+    activateDKIM: vi.fn(),
+    cancelDKIM: vi.fn(),
   },
 }))
 
@@ -43,6 +48,44 @@ describe('DomainsPage', () => {
       expect(screen.getByText('verified')).toBeInTheDocument()
       expect(screen.getByText('pending')).toBeInTheDocument()
     })
+  })
+
+  it('replaces a DKIM key in two steps', async () => {
+    const record = (id: string, name: string, value: string) => ({ id, type: 'TXT', name, value, required: false })
+    const old = record('dkim', '202601._domainkey.example.com', 'p=old')
+    const fresh = record('dkim_next', '202701r._domainkey.example.com', 'p=new')
+    const answer = (...records: unknown[]) => mockApi.dnsRecords.mockResolvedValue({ domain: 'example.com', server: 'mail.example.com', records } as never)
+    mockApi.listDomains.mockResolvedValue([
+      { id: '1', name: 'example.com', active: true, dkim_enabled: true, dkim_selector: '202601', dkim_key_path: '/k', created_at: '2026-01-01' },
+    ] as never)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const user = userEvent.setup()
+    answer(old)
+    render(<MemoryRouter><DomainsPage /></MemoryRouter>)
+
+    await user.click(await screen.findByRole('button', { name: 'DKIM key' }))
+    await screen.findByText(/p=old/)
+    expect(screen.queryByText(/New key, not in use yet/)).not.toBeInTheDocument()
+
+    mockApi.rotateDKIM.mockResolvedValue({} as never)
+    answer(old, fresh)
+    await user.click(screen.getByRole('button', { name: 'Replace the key' }))
+    await screen.findByText(/p=new/)
+    expect(screen.getByText(/p=old/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Switch anyway' })).not.toBeInTheDocument()
+
+    mockApi.activateDKIM.mockRejectedValueOnce(Object.assign(new Error("isn't in the DNS yet"), { code: 'DKIM_RECORD_NOT_FOUND' }))
+    await user.click(screen.getByRole('button', { name: 'Switch to the new key' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent("isn't in the DNS yet")
+    expect(mockApi.activateDKIM).toHaveBeenLastCalledWith('1', false)
+
+    mockApi.activateDKIM.mockResolvedValueOnce({ selector: '202701r', old_selector: '202601', old_dns_name: old.name })
+    answer({ ...fresh, id: 'dkim' })
+    await user.click(await screen.findByRole('button', { name: 'Switch anyway' }))
+    expect(await screen.findByText(/signed with the new key/)).toHaveTextContent(old.name)
+    expect(mockApi.activateDKIM).toHaveBeenLastCalledWith('1', true)
+    expect(screen.queryByText(/p=old/)).not.toBeInTheDocument()
+    confirm.mockRestore()
   })
 
   it('shows empty state when no domains', async () => {

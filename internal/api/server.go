@@ -58,6 +58,7 @@ type Server struct {
 	internalToken      string // shared secret for service-to-service calls (tracking-link HMAC)
 	inboundNotifyToken string // scoped token (derived from API secret) for Postfix inbound-notify → API
 	dkimBasePath       string
+	dkimMu             sync.Mutex // held while a DKIM key is created, so that no two get the same selector
 	webDir             string
 	genDir             string // directory for generated config files
 	configDir          string // folder with config.yaml
@@ -1217,6 +1218,8 @@ func (s *Server) buildRouter() chi.Router {
 				r.With(requireAdminOrAbove()).Delete("/", s.handleDeleteDomain)
 				r.With(requireAdminOrAbove()).Post("/dkim/generate", s.handleGenerateDKIM)
 				r.With(requireAdminOrAbove()).Post("/dkim/rotate", s.handleRotateDKIM)
+				r.With(requireAdminOrAbove()).Post("/dkim/activate", s.handleActivateDKIM)
+				r.With(requireAdminOrAbove()).Delete("/dkim/next", s.handleCancelDKIM)
 				r.With(requireAdminOrAbove()).Post("/verify", s.handleVerifyDomain)
 
 				// Per-domain allow/block lists — Pro feature (Advanced Spam).

@@ -8,6 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -302,6 +305,23 @@ func TestSCIM_UserLifecycle(t *testing.T) {
 		"name": {"formatted": "Alice Example"},
 		"active": true
 	}`, scimUserSchema, userName, extID)
+
+	// Mail of an earlier mailbox isn't given to a new user unasked.
+	domainDir := filepath.Join("/var/vectis/mail", domainName)
+	t.Cleanup(func() { os.RemoveAll(domainDir) })
+	oldDir := filepath.Join(domainDir, "alice/Maildir/cur")
+	if err := os.MkdirAll(oldDir, 0700); err == nil {
+		if err := os.WriteFile(filepath.Join(oldDir, "old.mail"), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		oResp := scimReq(t, env, "POST", "/scim/v2/Users", token, createBody)
+		if b := parseBody(t, oResp); oResp.StatusCode != 409 || !strings.Contains(fmt.Sprint(b["detail"]), "earlier mailbox") {
+			t.Errorf("create over old mail: got %d %v, want 409", oResp.StatusCode, b)
+		}
+		if err := os.RemoveAll(filepath.Join(domainDir, "alice")); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// Create → 201 + Location + id.
 	cResp := scimReq(t, env, "POST", "/scim/v2/Users", token, createBody)

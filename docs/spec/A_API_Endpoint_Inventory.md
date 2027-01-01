@@ -116,13 +116,15 @@ An admin with TOTP enabled needs a code to sign in and to remove TOTP. The steps
 | GET | /api/v1/domains | List domains | session (domain_admin scoped in handler) |
 | GET | /api/v1/domains/{domainID} | Get domain details | session |
 | GET | /api/v1/domains/{domainID}/dkim | DKIM public key as DNS TXT record | session |
-| GET | /api/v1/domains/{domainID}/dns | The DNS records to publish for the domain: `server` (this server's hostname) and `records`, each with `id` (`mx`, `spf`, `dkim`, `dmarc`, `verification`, `server_spf`), `type`, `name`, `value`, `priority` (MX) and `required`. `verification` only until the domain is verified, `dkim` only once it has a key | session |
+| GET | /api/v1/domains/{domainID}/dns | The DNS records to publish for the domain: `server` (this server's hostname) and `records`, each with `id` (`mx`, `spf`, `dkim`, `dkim_next`, `dmarc`, `verification`, `server_spf`), `type`, `name`, `value`, `priority` (MX), `required`, and `host` and `zone`: the name split the way most DNS providers ask for it (`@` for the zone itself), left out when the zone isn't certain. `verification` only until the domain is verified, `dkim` only once it has a key, `dkim_next` only while a new key waits to replace it | session |
 | GET | /api/v1/domains/{domainID}/deliverability | Run SPF/DKIM/DMARC/PTR/TLS checks | session |
 | POST | /api/v1/domains | Create domain (triggers DKIM keygen) | admin+ |
 | PATCH | /api/v1/domains/{domainID} | Update domain settings | admin+ |
 | DELETE | /api/v1/domains/{domainID} | Remove domain (409 if mailboxes/aliases exist) | admin+ |
-| POST | /api/v1/domains/{domainID}/dkim/generate | Generate new DKIM key pair | admin+ |
-| POST | /api/v1/domains/{domainID}/dkim/rotate | Rotate DKIM key with new selector | admin+ |
+| POST | /api/v1/domains/{domainID}/dkim/generate | Create the first DKIM key of a domain without one and sign with it at once. 409 `DKIM_KEY_EXISTS` otherwise | admin+ |
+| POST | /api/v1/domains/{domainID}/dkim/rotate | Start replacing the DKIM key: creates the next key under a new selector and returns its record. Mail stays signed with the current key. While a key is waiting, the same one is returned | admin+ |
+| POST | /api/v1/domains/{domainID}/dkim/activate | Sign with the next key. 409 `DKIM_RECORD_NOT_FOUND` if its record isn't in the public DNS (`force: true` skips the check), 409 `NO_NEXT_DKIM_KEY` if none is waiting. Returns `selector`, `old_selector` and `old_dns_name`, whose record should stay for some days | admin+ |
+| DELETE | /api/v1/domains/{domainID}/dkim/next | Cancel replacing the DKIM key. Signing doesn't change | admin+ |
 | POST | /api/v1/domains/{domainID}/verify | Re-run DNS/PTR verification | admin+ |
 | GET | /api/v1/domains/{domainID}/spam-lists | List per-domain allow/block list entries and DMARC exceptions (`?kind=allow\|block\|dmarc_exception`) | admin+, gated by `advanced_spam` |
 | POST | /api/v1/domains/{domainID}/spam-lists | Add an allow/block list entry, or a DMARC exception (`kind: "dmarc_exception"`, `pattern` = header-From domain, `network` required: IP, CIDR no wider than /24 (v4) or /48 (v6), or an exact hostname; `.suffix` is refused as `NETWORK_TOO_BROAD` since a public suffix like `.com.au` would admit anyone under it). 400 `MISSING_NETWORK`, `INVALID_NETWORK`, `NETWORK_TOO_BROAD`; `network` on allow/block → 400 `INVALID_NETWORK`; 409 `ENTRY_EXISTS` | admin+, gated by `advanced_spam` |
@@ -132,6 +134,8 @@ An admin with TOTP enabled needs a code to sign in and to remove TOTP. The steps
 - **DMARC exceptions (#265).** With `rspamd.enforce_dmarc` on, mail failing DMARC for a `p=reject` domain is rejected. An exception lets one header-From domain through for this recipient domain, **only from its network**: the rspamd prefilter `VECTIS_DMARC_EXCEPTIONS` matches the client IP against an IP/CIDR, or the client's hostname against an exact hostname, which it trusts only after forward-confirming it itself (the name's A/AAAA records must include the client IP; reverse DNS alone is attacker-controlled). It applies only when **every** SMTP recipient domain has a matching exception, and then switches off `DMARC_CHECK` for that message and records `VECTIS_DMARC_EXCEPTION` (score 0). SPF, DKIM, antivirus and every other rule still run. Mail claiming the domain from any other network is still rejected. Rendered to `rspamd/maps/dmarc_exceptions.map` by every renderer that writes the spam-list maps.
 
 Spam-list field-level extensions to `PATCH /domains/{domainID}` (`spam_threshold`, `reject_threshold`, `greylist_enabled`) are gated inside the handler; the core domain CRUD route stays open to Free for its ungated fields (`active`, `dkim_*`, `max_mailboxes`). Setting one of the three needs Pro; sending `null` clears the override back to the config.yaml default and is allowed on any tier. `spam_threshold` was ungated, and never applied, before v0.1.50. See [`internal/api/handle_domains.go`].
+
+`active`, `dkim_enabled` and `dkim_selector` take effect at once. A new `dkim_selector` keeps the key, so it is refused while another key waits (409 `DKIM_KEY_WAITING`), if it belongs to another key of the domain (409 `DKIM_SELECTOR_IN_USE`), or if the current record is published and the new one isn't (409 `DKIM_RECORD_NOT_FOUND`). If the mail filter can't load a change, PATCH, `generate` and `activate` answer 500 `DKIM_NOT_APPLIED`: the change is saved, and mail is signed as before until Reload Config works.
 
 `strip_submission_headers` (array of header names, #231) is gated the same way (`advanced_spam`): it sets the extra headers stripped from mail this domain sends, on top of the host-wide config.yaml list. A bad or DKIM-signed name is `400 INVALID_STRIP_HEADERS`; `null` or `[]` clears the list on any tier. PATCH only, not on create. See B (domains — strip_submission_headers).
 
@@ -159,10 +163,10 @@ Spam-list field-level extensions to `PATCH /domains/{domainID}` (`spam_threshold
 | Method | Endpoint | Purpose | Auth |
 |--------|----------|---------|------|
 | GET | /api/v1/mailboxes | List mailboxes | session (domain_admin scoped) |
-| POST | /api/v1/mailboxes | Create mailbox (Argon2id password hash). 409 `ALIAS_EXISTS` if an active alias with the same address would take its mail; the same when PATCH switches a mailbox on again | session |
+| POST | /api/v1/mailboxes | Create mailbox (Argon2id password hash). 409 `ALIAS_EXISTS` if an active alias with the same address would take its mail; the same when PATCH switches a mailbox on again. 409 `OLD_MAIL_EXISTS` if an earlier mailbox with this address left mail or filter rules: send `existing_mail` as `delete` or `keep` | session |
 | GET | /api/v1/mailboxes/{mailboxID} | Get mailbox details | session |
 | PATCH | /api/v1/mailboxes/{mailboxID} | Update mailbox (quota / password / display / active). Passwords have 8 to 128 characters, as when creating one (400 `WEAK_PASSWORD`) | session |
-| DELETE | /api/v1/mailboxes/{mailboxID} | Delete mailbox (`X-Confirm-Delete: true`) | session |
+| DELETE | /api/v1/mailboxes/{mailboxID} | Delete mailbox with its mail and filter rules (`X-Confirm-Delete: true`) | session |
 | GET | /api/v1/mailboxes/{mailboxID}/sieve | List Sieve scripts for mailbox | session |
 | GET | /api/v1/mailboxes/{mailboxID}/sieve/{scriptName} | Get one Sieve script | session |
 | PUT | /api/v1/mailboxes/{mailboxID}/sieve | Upsert Sieve script | session |
@@ -219,12 +223,14 @@ Domains, mailboxes and aliases are stored in lower case, whatever the request sa
 |--------|----------|---------|------|
 | GET | /api/v1/admins | List admins | session |
 | POST | /api/v1/admins | Create admin (`email`, `password`, `role`, `domain_ids`, `totp_code`) | super |
-| PATCH | /api/v1/admins/{adminID} | Update admin (`email`, `role`, `password`, `domain_ids`, `revoke_api_keys`, `totp_code`) | super |
+| PATCH | /api/v1/admins/{adminID} | Update admin (`email`, `role`, `password`, `current_password`, `domain_ids`, `revoke_api_keys`, `totp_code`) | super |
 | DELETE | /api/v1/admins/{adminID} | Delete admin (header `X-Confirm-Delete: true`; body `totp_code`) | super |
 
 The Edit modal handles email + role + password + (when actor has TOTP enabled) a TOTP code in a single PATCH. There is no separate password-reset endpoint for admins — super_admin sets new password directly.
 
 `totp_code` is the acting admin's own code, needed if they have TOTP enabled (A.3). The body of the DELETE may be left out otherwise.
+
+`current_password` is needed when admins change their own `password` or `email`, also with an API key: 400 `CURRENT_PASSWORD_REQUIRED` or `CURRENT_PASSWORD_INVALID`, and after 10 wrong ones in 15 minutes 429 `RATE_LIMITED`. Changing another admin doesn't need it.
 
 A new password signs the admin out everywhere (A.3). A new email address ends unused reset links, which went to the old one. `"revoke_api_keys": true` revokes all of the admin's API keys, with or without a new password; the response then has `revoked_api_keys`, the number of keys that were active.
 

@@ -44,6 +44,7 @@ CREATE INDEX idx_domains_name ON domains(name);
 
 - `dkim_selector`: Recommended convention is date-based (e.g., `202603`) for clean rotation with overlapping validity periods. Default `default` for initial setup simplicity.
 - `dkim_key_path`: Points to private key file under `/var/vectis/dkim/<domain>/`. NULL means DKIM keys have not been generated yet.
+- `dkim_next_selector`, `dkim_next_key_path`: the key that waits to replace the current one (Migration 000030, B.22).
 - `spam_threshold`: **Deprecated (Migration 000024).** It was stored and settable but never rendered into the Rspamd config, so it never had any effect. It is kept unchanged only so a pre-v0.1.50 API serving during an upgrade can still read it, and will be dropped in a later release. The working per-domain override is `spam_threshold_override` (B.22), exposed in the API as `spam_threshold`.
 - `max_mailboxes`: NULL = unlimited. A limit the operator chose for this domain. The Starter limit of 25 is not stored here (see Migration 000029 in B.22).
 
@@ -869,6 +870,15 @@ Names are validated before they are stored, by the same rules as the host-wide l
 Data only, no schema change. Until v0.1.70 a domain created on Starter was stored with `max_mailboxes = 25`, which went on applying after an upgrade to Pro. The API no longer stores it, and this migration sets those rows to NULL. Each domain it changes gets a `domain.update` audit entry without an admin (`details.migration` = `000029`).
 
 A 25 is kept when the audit log shows it was chosen: set in a later update, or given to `vectis domain add` (which isn't logged, and never fills in a limit). Two kinds of chosen 25 don't show in the log, so they are cleared and have to be set again: one given when the domain was created through the API (the `domain.create` entry only holds the name), and one on a domain older than the log (90 days by default).
+
+### domains — dkim_next_selector, dkim_next_key_path (Migration 000030)
+
+| Column | Type | Notes |
+|--------|------|-------|
+| dkim_next_selector | VARCHAR(63) | Selector of the key that will replace the current one. NULL = no change under way |
+| dkim_next_key_path | VARCHAR(500) | Its private key file. Set and cleared together with the selector |
+
+Replacing a DKIM key takes two steps, because receivers can't check a signature whose record isn't in the DNS yet. `POST /dkim/rotate` stores the next key here, and mail stays signed with `dkim_selector`. `POST /dkim/activate` moves both values to `dkim_selector` and `dkim_key_path`. Expand only: the previous release's API never selects the columns.
 
 ---
 

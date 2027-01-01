@@ -209,12 +209,15 @@ export interface WarmupEntry {
 
 // A DNS record that the owner of a domain has to publish.
 export interface DNSRecord {
-  id: 'mx' | 'spf' | 'dkim' | 'dmarc' | 'verification' | 'server_spf'
+  id: 'mx' | 'spf' | 'dkim' | 'dkim_next' | 'dmarc' | 'verification' | 'server_spf'
   type: string
   name: string
   value: string
   priority?: number
   required: boolean
+  // The name split the way most DNS providers ask for it; absent when the zone isn't certain.
+  host?: string
+  zone?: string
 }
 
 export const api = {
@@ -312,6 +315,13 @@ export const api = {
     request<{ dns_name: string; dns_value: string; selector: string }>('GET', `/domains/${id}/dkim`),
   generateDKIM: (id: string) =>
     request<{ dns_name: string; dns_value: string; selector: string }>('POST', `/domains/${id}/dkim/generate`),
+  // Replacing a key: rotate creates the next one, activate switches once its record is published.
+  rotateDKIM: (id: string) =>
+    request<{ dns_name: string; dns_value: string; selector: string }>('POST', `/domains/${id}/dkim/rotate`),
+  activateDKIM: (id: string, force: boolean) =>
+    request<{ selector: string; old_selector: string; old_dns_name: string }>('POST', `/domains/${id}/dkim/activate`, { force }),
+  cancelDKIM: (id: string) =>
+    request<{ message: string }>('DELETE', `/domains/${id}/dkim/next`),
   dnsRecords: (id: string) =>
     request<{ domain: string; server: string; records: DNSRecord[] }>('GET', `/domains/${id}/dns`),
   deliverability: (id: string) =>
@@ -326,8 +336,8 @@ export const api = {
       quota_mb: number; active: boolean; created_at: string;
       send_suspended?: boolean; send_suspended_reason?: string
     }>>('GET', `/mailboxes?domain_id=${domainId}`),
-  createMailbox: (domain_id: string, local_part: string, password: string, display_name?: string, quota_mb?: number) =>
-    request<{ id: string; local_part: string }>('POST', '/mailboxes', { domain_id, local_part, password, display_name, quota_mb }),
+  createMailbox: (domain_id: string, local_part: string, password: string, display_name?: string, quota_mb?: number, existing_mail?: 'keep' | 'delete') =>
+    request<{ id: string; local_part: string }>('POST', '/mailboxes', { domain_id, local_part, password, display_name, quota_mb, existing_mail }),
   updateMailbox: (id: string, updates: { password?: string; display_name?: string; quota_mb?: number; active?: boolean }) =>
     request<{ id: string }>('PATCH', `/mailboxes/${id}`, updates),
   deleteMailbox: (id: string) =>
@@ -371,7 +381,7 @@ export const api = {
   // totp_code: your own current code, needed if you have TOTP enabled.
   createAdmin: (email: string, password: string, role?: string, totp_code?: string) =>
     request<{ id: string; email: string; role: string }>('POST', '/admins', { email, password, role, totp_code }),
-  updateAdmin: (id: string, patch: { email?: string; password?: string; role?: string; domain_ids?: string[]; revoke_api_keys?: boolean; totp_code?: string }) =>
+  updateAdmin: (id: string, patch: { email?: string; password?: string; role?: string; domain_ids?: string[]; revoke_api_keys?: boolean; totp_code?: string; current_password?: string }) =>
     request<{ id: string; email: string; role: string; totp_enabled: boolean; created_at: string; last_login_at?: string; revoked_api_keys?: number }>('PATCH', `/admins/${id}`, patch),
   deleteAdmin: (id: string, totp_code?: string) =>
     request<void>('DELETE', `/admins/${id}`, totp_code ? { totp_code } : undefined, { 'X-Confirm-Delete': 'true' }),

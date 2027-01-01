@@ -27,7 +27,7 @@ const dns: Awaited<ReturnType<typeof api.dnsRecords>> = {
   records: [
     { id: 'mx', type: 'MX', name: 'test.com', value: 'box7.example.net', priority: 10, required: true },
     { id: 'spf', type: 'TXT', name: 'test.com', value: 'v=spf1 mx a -all', required: true },
-    { id: 'dkim', type: 'TXT', name: 'vectis._domainkey.test.com', value: 'v=DKIM1; k=rsa; p=abc', required: true },
+    { id: 'dkim', type: 'TXT', name: 'vectis._domainkey.test.com', value: 'v=DKIM1; k=rsa; p=abc', required: true, host: 'vectis._domainkey', zone: 'test.com' },
     { id: 'dmarc', type: 'TXT', name: '_dmarc.test.com', value: 'v=DMARC1; p=quarantine; rua=mailto:dmarc@test.com; fo=1', required: false },
     { id: 'verification', type: 'TXT', name: 'test.com', value: 'tok123', required: true },
     { id: 'server_spf', type: 'TXT', name: 'box7.example.net', value: 'v=spf1 a -all', required: false },
@@ -87,6 +87,12 @@ describe('SetupWizard', () => {
     // The records are the server's, the same as on the Deliverability page.
     for (const r of dns.records) expect(screen.getAllByText(r.value)[0]).toBeInTheDocument()
     expect(screen.queryByText('mail.test.com')).not.toBeInTheDocument()
+    // The short name where the server knows it, otherwise the full one.
+    const copied = vi.spyOn(navigator.clipboard, 'writeText')
+    await user.click(screen.getByRole('button', { name: 'Copy name of the DKIM Record' }))
+    expect(copied).toHaveBeenLastCalledWith('vectis._domainkey')
+    await user.click(screen.getByRole('button', { name: 'Copy name of the DMARC Record' }))
+    expect(copied).toHaveBeenLastCalledWith('_dmarc.test.com')
     // The server's own hostname needs SPF too, for system emails (#377).
     expect(screen.getByText('Server SPF Record')).toBeInTheDocument()
   })
@@ -115,6 +121,22 @@ describe('SetupWizard', () => {
       expect(screen.getByText('Verify Domain Ownership')).toBeInTheDocument()
       expect(screen.getByText('Verify Now')).toBeInTheDocument()
     })
+    // The record is there before the first try, and mail doesn't wait for it.
+    expect(screen.getByText('tok123')).toBeInTheDocument()
+    await userEvent.setup().click(screen.getByText('Continue without verifying'))
+    expect(screen.getByText('Create Your First Mailbox')).toBeInTheDocument()
+  })
+
+  it('resumes at step 5 for an unverified domain with a mailbox', async () => {
+    mockApi.listDomains.mockResolvedValue([
+      { id: '1', name: 'test.com', active: true, dkim_enabled: true, dkim_selector: 'vectis', verification_status: 'pending', created_at: '2026-01-01' },
+    ] as never)
+    mockApi.listMailboxes.mockResolvedValue([
+      { id: 'mb1', domain_id: '1', local_part: 'admin', quota_mb: 1024, active: true, created_at: '2026-01-01' },
+    ] as never)
+    mockApi.deliverability.mockResolvedValue({ domain: 'test.com', checks: [] })
+    render(<SetupWizard />)
+    expect(await screen.findByText('Deliverability Review')).toBeInTheDocument()
   })
 
   it('resumes at step 4 when domain is verified but no mailbox', async () => {

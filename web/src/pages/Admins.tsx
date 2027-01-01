@@ -90,7 +90,7 @@ export default function AdminsPage() {
   const [totpURI, setTotpURI] = useState('')
   const [totpCode, setTotpCode] = useState('')
   const [editTarget, setEditTarget] = useState<Admin | null>(null)
-  const [editForm, setEditForm] = useState({ email: '', role: 'admin', password: '', revoke_api_keys: false, totp_code: '' })
+  const [editForm, setEditForm] = useState({ email: '', role: 'admin', password: '', revoke_api_keys: false, totp_code: '', current_password: '' })
   const [currentAdminTotp, setCurrentAdminTotp] = useState(false)
   const [currentAdminId, setCurrentAdminId] = useState('')
 
@@ -102,21 +102,25 @@ export default function AdminsPage() {
 
   const openEdit = (a: Admin) => {
     setEditTarget(a)
-    setEditForm({ email: a.email, role: a.role, password: '', revoke_api_keys: false, totp_code: '' })
+    setEditForm({ email: a.email, role: a.role, password: '', revoke_api_keys: false, totp_code: '', current_password: '' })
     setError(''); setSuccess('')
   }
 
   const closeEdit = () => {
     setEditTarget(null)
-    setEditForm({ email: '', role: 'admin', password: '', revoke_api_keys: false, totp_code: '' })
+    setEditForm({ email: '', role: 'admin', password: '', revoke_api_keys: false, totp_code: '', current_password: '' })
   }
+
+  // Changing your own password or address takes your current password, as the server requires.
+  const needsCurrentPassword = editTarget !== null && editTarget.id === currentAdminId
+    && (editForm.password !== '' || editForm.email !== editTarget.email)
 
   const handleEdit = async (e: FormEvent) => {
     e.preventDefault()
     if (!editTarget) return
     setError(''); setSuccess('')
 
-    const patch: { email?: string; password?: string; role?: string; revoke_api_keys?: boolean; totp_code?: string } = {}
+    const patch: { email?: string; password?: string; role?: string; revoke_api_keys?: boolean; totp_code?: string; current_password?: string } = {}
     if (editForm.email !== editTarget.email) patch.email = editForm.email
     if (editForm.role !== editTarget.role) patch.role = editForm.role
     if (editForm.password) {
@@ -129,6 +133,7 @@ export default function AdminsPage() {
       return
     }
     if (currentAdminTotp && editForm.totp_code) patch.totp_code = editForm.totp_code
+    if (needsCurrentPassword) patch.current_password = editForm.current_password
 
     try {
       const updated = await api.updateAdmin(editTarget.id, patch)
@@ -283,6 +288,16 @@ export default function AdminsPage() {
                     ? 'A new password signs you out everywhere except here.'
                     : 'A new password signs this admin out everywhere.'}
                   {' '}API keys keep working unless you revoke them.
+                </small>
+              </div>
+            )}
+            {needsCurrentPassword && (
+              <div className="form-group">
+                <label htmlFor="current-password">Your current password</label>
+                <input id="current-password" type="password" autoComplete="current-password" required
+                  value={editForm.current_password} onChange={e => setEditForm({ ...editForm, current_password: e.target.value })} />
+                <small className="text-muted">
+                  If you don't know it, sign out and use the "Forgot password?" link on the sign-in page.
                 </small>
               </div>
             )}

@@ -1,6 +1,7 @@
 import { useState, useEffect, FormEvent } from 'react'
 import { api, type ImportJob } from '../api/client.ts'
 import DomainSelect from '../components/DomainSelect.tsx'
+import OldMailChoice, { isOldMail } from '../components/OldMailChoice.tsx'
 import { extractError } from '../lib/errors.ts'
 
 interface Domain { id: string; name: string }
@@ -22,6 +23,7 @@ export default function MailboxesPage() {
   const [resetTarget, setResetTarget] = useState<{ id: string; email: string } | null>(null)
   const [resetPassword, setResetPassword] = useState('')
   const [resetPasswordError, setResetPasswordError] = useState('')
+  const [oldMailAt, setOldMailAt] = useState('')
   const [copied, setCopied] = useState('')
   const [impersonation, setImpersonation] = useState<{ username: string; password: string; imap_host: string; imap_port: number; expires_at: string } | null>(null)
   const [importTarget, setImportTarget] = useState<{ id: string; email: string } | null>(null)
@@ -87,8 +89,9 @@ export default function MailboxesPage() {
     })
   }
 
-  const handleAdd = async (e: FormEvent) => {
-    e.preventDefault()
+  const newAddress = `${form.local_part}@${domainName}`
+
+  const handleAdd = async (existing?: 'keep' | 'delete') => {
     setError(''); setSuccess('')
     const pwErr = validatePassword(form.password)
     if (pwErr) { setPasswordError(pwErr); return }
@@ -96,13 +99,15 @@ export default function MailboxesPage() {
     try {
       const created = await api.createMailbox(
         selectedDomain, form.local_part, form.password,
-        form.display_name || undefined, parseInt(form.quota_mb) || undefined
+        form.display_name || undefined, parseInt(form.quota_mb) || undefined, existing
       )
+      setOldMailAt('')
       setForm({ local_part: '', password: '', display_name: '', quota_mb: '1024' })
       setShowAdd(false)
       setSuccess(`Mailbox ${created.local_part}@${domainName} created`)
       api.listMailboxes(selectedDomain).then(setMailboxes)
     } catch (err: unknown) {
+      if (isOldMail(err)) { setOldMailAt(newAddress); return }
       setError(extractError(err, 'Failed to create mailbox'))
     }
   }
@@ -228,7 +233,7 @@ export default function MailboxesPage() {
 
       {showAdd && (
         <div className="card">
-          <form onSubmit={handleAdd}>
+          <form onSubmit={e => { e.preventDefault(); handleAdd() }}>
             <div className="form-group">
               <label>Username</label>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -268,7 +273,9 @@ export default function MailboxesPage() {
               <label>Quota (MB)</label>
               <input type="number" value={form.quota_mb} onChange={e => setForm({ ...form, quota_mb: e.target.value })} />
             </div>
-            <button className="btn" type="submit">Create Mailbox</button>
+            {oldMailAt === newAddress
+              ? <OldMailChoice address={newAddress} onChoose={handleAdd} onCancel={() => setOldMailAt('')} />
+              : <button className="btn" type="submit">Create Mailbox</button>}
           </form>
         </div>
       )}

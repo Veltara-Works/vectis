@@ -1,6 +1,8 @@
 import { useState, useEffect, FormEvent } from 'react'
 import { api, type DNSRecord } from '../api/client.ts'
 import BackupNotice from '../components/BackupNotice.tsx'
+import DnsRecordTable from '../components/DnsRecordTable.tsx'
+import OldMailChoice, { isOldMail } from '../components/OldMailChoice.tsx'
 import { extractError } from '../lib/errors.ts'
 
 interface Domain {
@@ -24,7 +26,7 @@ const STEPS = [
 ]
 
 const recordTitles: Record<DNSRecord['id'], string> = {
-  mx: 'MX Record', spf: 'SPF Record', dkim: 'DKIM Record', dmarc: 'DMARC Record',
+  mx: 'MX Record', spf: 'SPF Record', dkim: 'DKIM Record', dkim_next: 'New DKIM Record', dmarc: 'DMARC Record',
   verification: 'Verification TXT Record', server_spf: 'Server SPF Record',
 }
 
@@ -52,6 +54,7 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
   const [mbForm, setMbForm] = useState({ local_part: '', password: '', display_name: '', quota_mb: '1024' })
   const [showPassword, setShowPassword] = useState(false)
   const [passwordError, setPasswordError] = useState('')
+  const [oldMailAt, setOldMailAt] = useState('')
   const [copied, setCopied] = useState('')
 
   // Step 5 — deliverability
@@ -90,16 +93,12 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
 
         await loadRecords(domain.id)
 
-        if (domain.verification_status === 'verified') {
-          // Check for mailboxes
-          const mbs = await api.listMailboxes(domain.id)
-          setMailboxes(mbs || [])
-
-          if (mbs && mbs.length > 0) {
-            setStep(5) // All done except deliverability review
-          } else {
-            setStep(4) // Need mailbox
-          }
+        const mbs = await api.listMailboxes(domain.id)
+        setMailboxes(mbs || [])
+        if (mbs && mbs.length > 0) {
+          setStep(5) // All done except deliverability review
+        } else if (domain.verification_status === 'verified') {
+          setStep(4) // Need mailbox
         } else {
           setStep(3) // Need verification
         }
@@ -113,6 +112,8 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
   }
 
   const activeDomain = createdDomain
+  const verification = records.find(r => r.id === 'verification')
+    ?? (verifyHint && { type: 'TXT', name: verifyHint.name, value: verifyHint.value })
 
   // ─── Step 1: Create domain ───
   const handleCreateDomain = async (e: FormEvent) => {
@@ -186,8 +187,9 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
     })
   }
 
-  const handleCreateMailbox = async (e: FormEvent) => {
-    e.preventDefault()
+  const newAddress = `${mbForm.local_part}@${activeDomain?.name}`
+
+  const handleCreateMailbox = async (existing?: 'keep' | 'delete') => {
     if (!activeDomain) return
     setError(''); setSuccess('')
     const pwErr = validatePassword(mbForm.password)
@@ -196,13 +198,15 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
     try {
       const created = await api.createMailbox(
         activeDomain.id, mbForm.local_part, mbForm.password,
-        mbForm.display_name || undefined, parseInt(mbForm.quota_mb) || undefined
+        mbForm.display_name || undefined, parseInt(mbForm.quota_mb) || undefined, existing
       )
+      setOldMailAt('')
       setSuccess(`Mailbox ${created.local_part}@${activeDomain.name} created`)
       const mbs = await api.listMailboxes(activeDomain.id)
       setMailboxes(mbs || [])
       setStep(5)
     } catch (err: unknown) {
+      if (isOldMail(err)) { setOldMailAt(newAddress); return }
       setError(extractError(err, 'Failed to create mailbox'))
     }
   }
@@ -301,12 +305,16 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
               Add them where <strong>{activeDomain.name}</strong>'s DNS is
               managed — usually your domain registrar (GoDaddy, Namecheap,
               etc.) or <strong>Cloudflare</strong> if your nameservers point
-              there. Use the <em>Copy Value</em> buttons to grab each record.
+              there. Use the <em>Copy</em> buttons to take over each name and value.
             </p>
             <p className="text-muted mb-1" style={{ fontSize: '0.9em' }}>
               Not sure where to go? Check your registrar's dashboard for a
               "DNS" or "Nameservers" section. If the nameservers read{' '}
               <code>*.ns.cloudflare.com</code>, your DNS lives at Cloudflare.
+            </p>
+            <p className="text-muted mb-1" style={{ fontSize: '0.9em' }}>
+              Most providers add the domain to the name themselves, so enter only the part in front of it, and <code>@</code>{' '}
+              for the domain itself. If yours wants the full name, or shows the domain twice after saving, correct the name.
             </p>
           </div>
 
@@ -329,17 +337,7 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
                   create a mailbox or an alias with that address.
                 </p>
               )}
-              <table style={{ marginTop: '0.5rem' }}>
-                <tbody>
-                  <tr><td className="text-muted" style={{ width: '80px' }}>Type</td><td className="mono">{rec.type}</td></tr>
-                  <tr><td className="text-muted">Name</td><td className="mono" style={{ wordBreak: 'break-all' }}>{rec.name}</td></tr>
-                  <tr><td className="text-muted">Value</td><td className="mono" style={{ wordBreak: 'break-all' }}>{rec.value}</td></tr>
-                  {rec.priority !== undefined && <tr><td className="text-muted">Priority</td><td className="mono">{rec.priority}</td></tr>}
-                </tbody>
-              </table>
-              <button className="btn btn-sm mt-1" onClick={() => copyToClipboard(rec.value, rec.id)}>
-                {copied === rec.id ? 'Copied!' : 'Copy Value'}
-              </button>
+              <DnsRecordTable record={rec} what={recordTitles[rec.id]} />
             </div>
           ))}
           {recordsFailed && (
@@ -368,17 +366,25 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
               Click the button below to check if your DNS TXT verification record for <strong>{activeDomain.name}</strong> has propagated.
             </p>
 
-            {verifyHint && (
+            <p className="text-muted mb-1">
+              Sending and receiving mail doesn't wait for this step. You can go on now and verify later on the Domains page.
+            </p>
+
+            {verification && (
               <div style={{ background: 'var(--bg)', borderRadius: '6px', padding: '1rem', marginBottom: '1rem' }}>
-                <p className="text-muted" style={{ fontSize: '0.85rem', marginBottom: '0.5rem' }}>Add this TXT record to your DNS:</p>
-                <p className="mono"><strong>Name:</strong> {verifyHint.name}</p>
-                <p className="mono" style={{ wordBreak: 'break-all' }}><strong>Value:</strong> {verifyHint.value}</p>
+                <p className="text-muted" style={{ fontSize: '0.85rem', marginBottom: '0.5rem' }}>This TXT record has to be in your DNS:</p>
+                <DnsRecordTable record={verification} what="verification record" />
               </div>
             )}
 
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
               <button className="btn" onClick={handleVerify} disabled={verifying}>
                 {verifying ? 'Checking...' : 'Verify Now'}
+              </button>
+              <button className="btn" style={{ background: 'var(--bg-input)' }} onClick={() => {
+                setError(''); setStep(mailboxes.length > 0 ? 5 : 4)
+              }}>
+                Continue without verifying
               </button>
               <button className="btn btn-sm" style={{ background: 'var(--bg-input)' }} onClick={() => setStep(2)}>
                 Back to DNS Records
@@ -395,7 +401,7 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
           <p className="text-muted mb-1">
             Set up an email account on <strong>{activeDomain.name}</strong>. A welcome email with connection details will be delivered to the new mailbox.
           </p>
-          <form onSubmit={handleCreateMailbox}>
+          <form onSubmit={e => { e.preventDefault(); handleCreateMailbox() }}>
             <div className="form-group">
               <label>Username</label>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -434,7 +440,9 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
               <label>Quota (MB)</label>
               <input type="number" value={mbForm.quota_mb} onChange={e => setMbForm({ ...mbForm, quota_mb: e.target.value })} />
             </div>
-            <button className="btn" type="submit">Create Mailbox</button>
+            {oldMailAt === newAddress
+              ? <OldMailChoice address={newAddress} onChoose={handleCreateMailbox} onCancel={() => setOldMailAt('')} />
+              : <button className="btn" type="submit">Create Mailbox</button>}
           </form>
         </div>
       )}
