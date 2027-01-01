@@ -404,3 +404,53 @@ func TestSCIM_UserLifecycle(t *testing.T) {
 	}
 	mustClose(afterDel)
 }
+
+// A mailbox whose address an alias has taken meanwhile would get no mail, so it can't be
+// switched on again, as in the API.
+func TestSCIM_SwitchOnWithAlias(t *testing.T) {
+	env := setupTestEnv(t)
+	mock := activateLicenseWithFeatures(t, env, "scim", "basic_mail")
+	defer mock.Close()
+	defer deactivateLicense(t, env)
+	domainID, domain := seedDomain(t, env)
+	token, _ := insertSCIMToken(t, env, true, nil)
+	ctx := context.Background()
+	var id string
+	if err := env.pool.QueryRow(ctx, `INSERT INTO mailboxes (id, domain_id, local_part, password_hash, active) VALUES (gen_random_uuid(), $1, 'bob', 'x', false) RETURNING id`, domainID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(ctx, `INSERT INTO aliases (id, domain_id, source_local_part, destination, active) VALUES (gen_random_uuid(), $1, 'bob', 'ann@elsewhere.example', true)`, domainID); err != nil {
+		t.Fatal(err)
+	}
+	put := func(active bool) (string, string) {
+		return "PUT", fmt.Sprintf(`{"schemas":[%q],"userName":"bob@%s","active":%v}`, scimUserSchema, domain, active)
+	}
+	patch := func(active bool) (string, string) {
+		return "PATCH", fmt.Sprintf(`{"schemas":[%q],"Operations":[{"op":"replace","path":"active","value":%v}]}`, scimPatchOp, active)
+	}
+	check := func(what string, want int, wantActive bool, method, body string) {
+		t.Helper()
+		resp := scimReq(t, env, method, "/scim/v2/Users/"+id, token, body)
+		got := parseBody(t, resp)
+		var active bool
+		if err := env.pool.QueryRow(ctx, `SELECT active FROM mailboxes WHERE id = $1`, id).Scan(&active); err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != want || active != wantActive {
+			t.Errorf("%s: got %d %v, active %v, want %d, active %v", what, resp.StatusCode, got, active, want, wantActive)
+		}
+	}
+	m, b := put(true)
+	check("PUT with the alias", 409, false, m, b)
+	m, b = patch(true)
+	check("PATCH with the alias", 409, false, m, b)
+	m, b = patch(false)
+	check("PATCH off", 200, false, m, b)
+	if _, err := env.pool.Exec(ctx, `UPDATE aliases SET active = false WHERE domain_id = $1`, domainID); err != nil {
+		t.Fatal(err)
+	}
+	m, b = patch(true)
+	check("PATCH without the alias", 200, true, m, b)
+	m, b = put(true)
+	check("PUT on a mailbox that is on", 200, true, m, b)
+}
