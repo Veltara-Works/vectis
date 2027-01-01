@@ -150,8 +150,14 @@ func TestNextSelector(t *testing.T) {
 		if err != nil || got != want {
 			t.Fatalf("got %q, %v; want %q", got, err, want)
 		}
+		if HasKeyFile(base, "example.com", got) {
+			t.Errorf("%s has a key file already", got)
+		}
 		if _, err := GenerateKey(base, "example.com", got); err != nil {
 			t.Fatal(err)
+		}
+		if !HasKeyFile(base, "example.com", got) || HasKeyFile(filepath.Join(base, "example.com"), "..", "example.com/"+got) {
+			t.Errorf("%s: the key file isn't found, or found from outside", got)
 		}
 	}
 }

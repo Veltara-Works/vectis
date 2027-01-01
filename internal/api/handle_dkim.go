@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -386,8 +385,7 @@ func (s *Server) dkimSelectorProblem(ctx context.Context, dns txtDNS, domain *re
 	if err != nil || current == nil {
 		return "", "" // nothing is signed now
 	}
-	own := filepath.Join(s.dkimBasePath, domain.Name, selector+".key")
-	if _, err := os.Lstat(own); err == nil && own != *domain.DKIMKeyPath {
+	if filepath.Base(*domain.DKIMKeyPath) != selector+".key" && dkim.HasKeyFile(s.dkimBasePath, domain.Name, selector) {
 		return "DKIM_SELECTOR_IN_USE", fmt.Sprintf("The selector %s belongs to another DKIM key of this domain. Choose a new one.", selector)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)

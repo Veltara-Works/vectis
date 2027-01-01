@@ -142,6 +142,18 @@ func NextSelector(basePath, domain, current string) (string, error) {
 	return "", fmt.Errorf("no free DKIM selector for %s this month", domain)
 }
 
+// HasKeyFile reports whether the domain has a key file for selector. It never looks
+// outside basePath.
+func HasKeyFile(basePath, domain, selector string) bool {
+	root, err := os.OpenRoot(basePath)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	_, err = root.Lstat(filepath.Join(domain, selector+".key"))
+	return err == nil
+}
+
 // rspamdGID is the group rspamd runs as; docker/rspamd/Dockerfile fixes it.
 // A variable so that tests can use a group of their own.
 var rspamdGID = 101
