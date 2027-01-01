@@ -38,9 +38,11 @@ var updatePlanCmd = &cobra.Command{
 
 var updateApplyCmd = &cobra.Command{
 	Use:   "apply",
-	Short: "Apply a pending update plan",
-	Long:  "Execute the most recently generated update plan. Use --force to plan and apply in one step.",
-	RunE:  runUpdateApply,
+	Short: "Install the available update",
+	Long: `Install the update from the last 'vectis update plan'. Without a plan, the command
+makes one, shows it, and installs it straight away. With --force it does that even
+if there is a plan already.`,
+	RunE: runUpdateApply,
 }
 
 var updateRollbackCmd = &cobra.Command{
@@ -76,14 +78,17 @@ Use 'vectis update self' when:
   - The host CLI binary is stale (older releases of secrets.yaml's schema may
     refuse to parse on an old binary, which blocks 'vectis update plan/apply').
   - The orchestrator-driven Apply has wedged and you need to force-cycle the
-    orchestrator and API at their current versions to recover.
+    orchestrator and API at their current versions to recover. This needs --force:
+    while an update, a rollback or 'vectis config apply' is running, the command
+    refuses, because restarting the orchestrator would interrupt it.
 
 Use 'vectis update apply' for actual version bumps.`,
 	RunE: runUpdateSelf,
 }
 
 var (
-	updateForce bool
+	updateForce     bool
+	updateSelfForce bool
 )
 
 // newOrchestratorClient creates an orchestrator.Client from secrets.yaml.
@@ -148,49 +153,77 @@ func runUpdatePlan(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
+	printPlan(cmd.OutOrStdout(), plan)
 	if plan.IsEmpty() {
-		fmt.Fprintln(cmd.OutOrStdout(), "No updates available.")
-		for _, w := range plan.Warnings {
-			fmt.Fprintf(cmd.OutOrStdout(), "  ! %s\n", w)
-		}
 		return nil
 	}
-
-	fmt.Fprintln(cmd.OutOrStdout(), "Update plan generated:")
-	if plan.ReleaseTag != "" {
-		fmt.Fprintf(cmd.OutOrStdout(), "  Release channel target: %s\n", plan.ReleaseTag)
-	}
-	for _, w := range plan.Warnings {
-		fmt.Fprintf(cmd.OutOrStdout(), "  ! %s\n", w)
-	}
-	fmt.Fprintln(cmd.OutOrStdout())
-
-	if len(plan.Changes) > 0 {
-		fmt.Fprintln(cmd.OutOrStdout(), "  Container changes:")
-		for _, c := range plan.Changes {
-			switch {
-			case c.OldImage != "" && c.NewImage != "":
-				fmt.Fprintf(cmd.OutOrStdout(), "    %-12s %s  %s -> %s\n", c.Service+":", c.Type, c.OldImage, c.NewImage)
-			case c.NewImage != "":
-				fmt.Fprintf(cmd.OutOrStdout(), "    %-12s %s  %s\n", c.Service+":", c.Type, c.NewImage)
-			default:
-				fmt.Fprintf(cmd.OutOrStdout(), "    %-12s %s  %s\n", c.Service+":", c.Type, c.Detail)
-			}
-		}
-		fmt.Fprintln(cmd.OutOrStdout())
-	}
-
-	if plan.MigrationsUp > 0 {
-		fmt.Fprintf(cmd.OutOrStdout(), "  Database migrations: %d pending\n", plan.MigrationsUp)
-		fmt.Fprintln(cmd.OutOrStdout())
-	}
-
 	fmt.Fprintln(cmd.OutOrStdout(), "  Run 'vectis update apply' to execute this plan.")
 	fmt.Fprintln(cmd.OutOrStdout(), "  Plan expires if system state changes before apply.")
 	return nil
 }
 
+func printPlan(w io.Writer, plan *orchestrator.Plan) {
+	if plan.IsEmpty() {
+		fmt.Fprintln(w, "No updates available.")
+		for _, warning := range plan.Warnings {
+			fmt.Fprintf(w, "  ! %s\n", warning)
+		}
+		return
+	}
+
+	fmt.Fprintln(w, "Update plan generated:")
+	if plan.ReleaseTag != "" {
+		fmt.Fprintf(w, "  Release channel target: %s\n", plan.ReleaseTag)
+	}
+	for _, warning := range plan.Warnings {
+		fmt.Fprintf(w, "  ! %s\n", warning)
+	}
+	fmt.Fprintln(w)
+
+	if len(plan.Changes) > 0 {
+		fmt.Fprintln(w, "  Container changes:")
+		for _, c := range plan.Changes {
+			switch {
+			case c.OldImage != "" && c.NewImage != "":
+				fmt.Fprintf(w, "    %-12s %s  %s -> %s\n", c.Service+":", c.Type, c.OldImage, c.NewImage)
+			case c.NewImage != "":
+				fmt.Fprintf(w, "    %-12s %s  %s\n", c.Service+":", c.Type, c.NewImage)
+			default:
+				fmt.Fprintf(w, "    %-12s %s  %s\n", c.Service+":", c.Type, c.Detail)
+			}
+		}
+		fmt.Fprintln(w)
+	}
+
+	if plan.MigrationsUp > 0 {
+		fmt.Fprintf(w, "  Database migrations: %d pending\n", plan.MigrationsUp)
+		fmt.Fprintln(w)
+	}
+}
+
 // --- vectis update apply ---
+
+// startApply starts the update that was planned. Without a plan, or with force, it makes
+// one first and passes it to show. If that plan is empty, nothing starts and the result
+// is nil.
+func startApply(ctx context.Context, client *orchestrator.Client, force bool, show func(*orchestrator.Plan)) (*orchestrator.ApplyResult, error) {
+	if !force {
+		result, err := client.Apply(ctx, false)
+		var refused *orchestrator.APIError
+		if !errors.As(err, &refused) || refused.Code != "NO_PLAN" {
+			return result, err
+		}
+	}
+	plan, err := client.Plan(ctx)
+	if err != nil {
+		return nil, err
+	}
+	show(plan)
+	if plan.IsEmpty() {
+		return nil, nil
+	}
+	return client.Apply(ctx, force)
+}
 
 func runUpdateApply(cmd *cobra.Command, args []string) error {
 	jsonOutput, _ := cmd.Flags().GetBool("json")
@@ -206,11 +239,20 @@ func runUpdateApply(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
 	defer cancel()
 
-	// If --force, we plan+apply in one step.
-	result, err := client.Apply(ctx, updateForce)
+	result, err := startApply(ctx, client, updateForce, func(plan *orchestrator.Plan) {
+		if !jsonOutput {
+			printPlan(cmd.OutOrStdout(), plan)
+		}
+	})
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
 		os.Exit(1)
+	}
+	if result == nil {
+		if jsonOutput {
+			fmt.Fprintln(cmd.OutOrStdout(), `{"status": "no_updates"}`)
+		}
+		return nil
 	}
 
 	// Poll for completion if the apply is still running.
@@ -480,6 +522,21 @@ func runUpdateSelf(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), "Self-updating CLI binary and force-recreating orchestrator + API containers...")
 	}
 
+	refuseIfBusy := func() {
+		if updateSelfForce {
+			return
+		}
+		reason := orchestratorBusy(cmd)
+		if reason == "" {
+			return
+		}
+		msg := reason + ". Restarting the containers now would interrupt it. Run this again when it has finished, or with --force if it hangs."
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", msg)
+		emitResult(selfUpdateResult{Status: "failed", Error: msg})
+		os.Exit(1)
+	}
+	refuseIfBusy()
+
 	// Step 1: Refresh the host-side CLI binary from the latest stable
 	// release. Best-effort — warns and continues on failure rather than
 	// blocking the container recreate, since stale-binary problems only
@@ -521,6 +578,8 @@ func runUpdateSelf(cmd *cobra.Command, args []string) error {
 	if !jsonOutput {
 		fmt.Fprintln(cmd.OutOrStdout(), "done")
 	}
+
+	refuseIfBusy() // the download can take a while
 
 	// Step 3: Stop current containers.
 	if !jsonOutput {
@@ -594,6 +653,37 @@ func runUpdateSelf(cmd *cobra.Command, args []string) error {
 
 	emitResult(selfUpdateResult{Status: "success", Message: "Self-update completed successfully"})
 	return nil
+}
+
+// orchestratorBusy says what the orchestrator is doing if it must not be interrupted.
+// An orchestrator that doesn't answer isn't busy: update self is there to repair it.
+func orchestratorBusy(cmd *cobra.Command) string {
+	client, err := newOrchestratorClient(cmd)
+	if err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st, err := client.Status(ctx)
+	if err != nil {
+		return ""
+	}
+	return busyReason(st, time.Now())
+}
+
+func busyReason(st *orchestrator.StatusResult, now time.Time) string {
+	switch orchestrator.State(st.State) {
+	case "", orchestrator.StateIdle, orchestrator.StateFailed, orchestrator.StateCompleted:
+		if st.SelfUpgradeUntil != nil && now.Before(*st.SelfUpgradeUntil) {
+			return "An update is just finishing: the orchestrator is about to replace itself"
+		}
+		return ""
+	case orchestrator.StateRollingBack:
+		return "A rollback is running"
+	case orchestrator.StateRecreating:
+		return "vectis config apply is restarting services"
+	}
+	return "An update is running"
 }
 
 // getCurrentImage returns the image tag currently used by a running container.
@@ -993,7 +1083,8 @@ func sha256Sum(b []byte) []byte {
 }
 
 func init() {
-	updateApplyCmd.Flags().BoolVar(&updateForce, "force", false, "Plan and apply in one step (skip separate plan)")
+	updateApplyCmd.Flags().BoolVar(&updateForce, "force", false, "Make a new plan, even if there is one already")
+	updateSelfCmd.Flags().BoolVar(&updateSelfForce, "force", false, "Restart the containers even while an update is running")
 
 	updateCmd.AddCommand(updatePlanCmd)
 	updateCmd.AddCommand(updateApplyCmd)
