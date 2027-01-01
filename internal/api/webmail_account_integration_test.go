@@ -3,8 +3,13 @@
 package api_test
 
 import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -172,5 +177,70 @@ func TestWebmailDataAndSCIM(t *testing.T) {
 		if body := parseBody(t, resp); resp.StatusCode != tc.want {
 			t.Errorf("%s: got %d %v, want %d", tc.name, resp.StatusCode, body, tc.want)
 		}
+	}
+}
+
+// An export can take longer than the server gives other answers, and one that breaks
+// off must not look complete.
+func TestDSARExportDownload(t *testing.T) {
+	const writeTimeout = 300 * time.Millisecond
+	orch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(2 * writeTimeout)
+		fmt.Fprint(w, `{"data":{"found":false}}`)
+	}))
+	t.Cleanup(orch.Close)
+	env := setupTestEnv(t, func(c *api.Config) { c.OrchestratorURL, c.OrchestratorToken = orch.URL, "tok" })
+	mock := activateLicenseWithFeatures(t, env, "dsar", "basic_mail")
+	defer mock.Close()
+	defer deactivateLicense(t, env)
+	domainID, domain := seedDomain(t, env)
+	if _, err := env.pool.Exec(context.Background(), `INSERT INTO mailboxes (id, domain_id, local_part, password_hash) VALUES (gen_random_uuid(), $1, 'bob', 'x')`, domainID); err != nil {
+		t.Fatal(err)
+	}
+	cur := filepath.Join("/var/vectis/mail", domain, "bob/Maildir/cur")
+	t.Cleanup(func() { os.RemoveAll(filepath.Join("/var/vectis/mail", domain)) })
+	if err := os.MkdirAll(cur, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mail := make([]byte, 8<<20) // random, so that it stays large in the zip and doesn't fit into socket buffers
+	_, _ = rand.Read(mail)
+	if err := os.WriteFile(filepath.Join(cur, "1.mail:2,S"), mail, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewUnstartedServer(env.handler)
+	srv.Config.WriteTimeout = writeTimeout
+	srv.Start()
+	t.Cleanup(srv.Close)
+	export := func() ([]byte, error) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/dsar/export?subject=bob@"+domain, nil)
+		req.AddCookie(&http.Cookie{Name: "vectis_session", Value: env.cookie})
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			b, _ := io.ReadAll(resp.Body)
+			t.Fatalf("export: got %d %s", resp.StatusCode, b)
+		}
+		time.Sleep(2 * writeTimeout) // a slow reader
+		return io.ReadAll(resp.Body)
+	}
+
+	data, err := export()
+	if err != nil {
+		t.Fatalf("slow export: %v", err)
+	}
+	if zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data))); err != nil || len(zr.File) != 2 {
+		t.Errorf("slow export: no complete zip: %v", err)
+	}
+
+	if err := os.Symlink("2.mail", filepath.Join(cur, "2.mail")); err != nil { // can't be read
+		t.Fatal(err)
+	}
+	if data, err := export(); err == nil {
+		t.Errorf("export that breaks off: the client got %d bytes and no error", len(data))
 	}
 }

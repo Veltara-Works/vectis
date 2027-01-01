@@ -37,8 +37,9 @@ manual tarball/`psql` assembly.
 
 ### Export (GDPR Art. 15)
 
-Produces a single `.zip`: the subject's full messages as raw `.eml` under
-`messages/`, `account.json` (the Art. 15 metadata record — mailbox
+Produces a single `.zip`: the subject's full messages from all folders as raw
+`.eml` under `messages/` (the inbox in `cur` and `new`, other folders by name,
+such as `messages/Sent/`), `account.json` (the Art. 15 metadata record — mailbox
 identity, message metadata, aliases, and a processing disclosure), and
 `webmail.json` if the subject has used the webmail: contacts (also deleted ones
 the webmail still has), contact groups, collected addresses, signatures, saved
@@ -57,7 +58,7 @@ docker cp vectis-api:/tmp/subject.zip ./subject.zip
 
 # Or via the API (streams the zip):
 curl -fsS -H "X-API-Key: $ADMIN_KEY" \
-    "https://mail.example.com/api/v1/admin/dsar/export?subject=subject@example.com" \
+    "https://mail.example.com/api/v1/dsar/export?subject=subject@example.com" \
     -o subject.zip
 ```
 
@@ -84,7 +85,7 @@ docker exec vectis-api vectis dsar erase \
 curl -fsS -X POST -H "X-API-Key: $ADMIN_KEY" \
     -H "Content-Type: application/json" \
     -d '{"subject":"subject@example.com","confirm":true}' \
-    "https://mail.example.com/api/v1/admin/dsar/erase"
+    "https://mail.example.com/api/v1/dsar/erase"
 ```
 
 Key behaviours, all visible in the `dsar.erase` audit entry:
@@ -94,7 +95,7 @@ Key behaviours, all visible in the `dsar.erase` audit entry:
   mailbox/mail/metadata, it is re-purged the moment the server boots. This
   is the EDPB Feb-2026 coordinated-enforcement top finding. What was purged
   again is in the audit log as `dsar.reconcile`. List recorded
-  erasures with `vectis dsar erasures` (or `GET …/admin/dsar/erasures`).
+  erasures with `vectis dsar erasures` (or `GET …/dsar/erasures`).
   `vectis backup restore` carries the tombstones that are newer than the
   backup over into the restored database (since v0.1.72). A **new** server
   has none to carry over: after a restore there, repeat the erasures made

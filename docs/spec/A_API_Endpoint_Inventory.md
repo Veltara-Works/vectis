@@ -474,9 +474,9 @@ Non-`/api/`, non-`/assets/` routes that don't match a file fall back to `index.h
 
 | Method | Path | Description | Auth |
 |--------|------|-------------|------|
-| GET | /api/v1/admin/dsar/export?subject= | Zip with the subject's mail, `account.json`, and `webmail.json` if there are webmail contacts or settings. 503 `WEBMAIL_UNAVAILABLE`, and no zip, if the webmail doesn't answer | super_admin |
-| POST | /api/v1/admin/dsar/erase | Erase the subject's mailbox, mail, webmail contacts and settings, message metadata and aliases (`{ subject, confirm: true }`). `webmail_pending: true` in the answer: the webmail can't be reached, and its part is deleted as soon as it can | super_admin |
-| GET | /api/v1/admin/dsar/erasures | List recorded erasures | super_admin |
+| GET | /api/v1/dsar/export?subject= | Zip with the subject's mail from all folders, `account.json`, and `webmail.json` if there are webmail contacts or settings (above 16 MB they are left out, with a note in `account.json`). 503 `WEBMAIL_UNAVAILABLE`, and no zip, if the webmail doesn't answer. May take longer than 30 seconds; if it fails on the way, the connection is cut | super_admin |
+| POST | /api/v1/dsar/erase | Erase the subject's mailbox, mail, webmail contacts and settings, message metadata and aliases (`{ subject, confirm: true }`). `webmail_pending: true` in the answer: the webmail can't be reached, and its part is deleted as soon as it can | super_admin |
+| GET | /api/v1/dsar/erasures | List recorded erasures | super_admin |
 
 ---
 

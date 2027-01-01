@@ -59,20 +59,27 @@ func (s *Server) handleDSARExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+filename+"\"")
 
-	if _, err := svc.Export(r.Context(), subject, &adminID, w); errors.Is(err, dsar.ErrWebmailUnavailable) {
-		// Nothing is written yet.
+	out := newDownload(w)
+	_, err = svc.Export(r.Context(), subject, &adminID, out)
+	if err == nil {
+		return
+	}
+	if out.written {
+		// The answer has begun as a success. Cut the connection, so that the client
+		// reports a failed download and nobody takes the part for the whole.
+		s.logger.Error("dsar export failed mid-stream", "subject", subject, "error", err)
+		panic(http.ErrAbortHandler)
+	}
+	w.Header().Del("Content-Disposition")
+	w.Header().Set("Content-Type", "application/json")
+	if errors.Is(err, dsar.ErrWebmailUnavailable) {
 		s.logger.Error("dsar export: webmail data can't be read", "error", err)
-		w.Header().Del("Content-Disposition")
-		w.Header().Set("Content-Type", "application/json")
 		respondError(w, r, http.StatusServiceUnavailable, "WEBMAIL_UNAVAILABLE",
 			"The webmail doesn't answer at the moment, so the export would lack the webmail contacts and settings. Try again in a minute.")
 		return
-	} else if err != nil {
-		// Headers (200) are already committed once streaming starts; we can only
-		// log. The truncated zip is the client's signal that the export failed.
-		s.logger.Error("dsar export failed mid-stream", "subject", subject, "error", err)
-		return
 	}
+	s.logger.Error("dsar export failed", "subject", subject, "error", err)
+	respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "The export failed")
 }
 
 // dsarEraseRequest is the body for an erasure request.

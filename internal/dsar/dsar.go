@@ -23,9 +23,13 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/Veltara-Works/vectis/internal/maildir"
 	"github.com/Veltara-Works/vectis/internal/orchestrator"
@@ -258,6 +262,7 @@ func (s *Service) Export(ctx context.Context, subject string, requestedBy *strin
 		}
 	}
 
+	// Only closed at the end: closing it after an error would make a valid zip with a part missing.
 	zw := zip.NewWriter(w)
 
 	account := s.buildAccount(r, msgs, aliases)
@@ -272,20 +277,17 @@ func (s *Service) Export(ctx context.Context, subject string, requestedBy *strin
 		}
 	}
 	if err := writeJSONEntry(zw, "account.json", account); err != nil {
-		_ = zw.Close()
 		return sum, err
 	}
 
 	if contacts.Data != nil {
 		if err := writeJSONEntry(zw, "webmail.json", contacts.Data); err != nil {
-			_ = zw.Close()
 			return sum, err
 		}
 	}
 
 	mailFiles, mailBytes, err := s.addMaildir(zw, s.maildirPath(r))
 	if err != nil {
-		_ = zw.Close()
 		return sum, err
 	}
 
@@ -415,44 +417,149 @@ func disclosure() map[string]any {
 	}
 }
 
-// addMaildir walks a Maildir's cur/ and new/ subdirectories and copies each
-// stored message into the zip under messages/<sub>/<name>.eml. A missing
-// Maildir (subject never received mail) is not an error.
+// addMaildir writes every stored message into the zip: the inbox under
+// messages/cur and messages/new, each other folder under messages/<folder>/. Folders
+// are the Maildir's subfolders with a dot, such as .Sent or .Archive.2026. A missing
+// maildir (a mailbox that never got mail) is fine.
 func (s *Service) addMaildir(zw *zip.Writer, maildir string) (files int, bytes int64, err error) {
 	if maildir == "" {
 		return 0, 0, nil
 	}
-	for _, sub := range []string{"cur", "new"} {
-		dir := filepath.Join(maildir, sub)
-		entries, derr := os.ReadDir(dir)
-		if derr != nil {
-			if os.IsNotExist(derr) {
-				continue
-			}
-			return files, bytes, fmt.Errorf("read maildir %s: %w", sub, derr)
-		}
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			n, werr := copyFileToZip(zw, filepath.Join(dir, e.Name()),
-				"messages/"+sub+"/"+e.Name()+".eml")
-			if werr != nil {
-				return files, bytes, werr
-			}
-			files++
-			bytes += n
+	x := &mailExport{zw: zw, names: map[string]bool{}, seen: map[mailFile]bool{}}
+	// The mailbox stays in use, and a message can move from a folder that is still to
+	// be read to one that was read already. So look again until there is nothing new.
+	for again := 0; again < 5; again++ {
+		before := x.files
+		if err := x.addFolders(maildir, again > 0); err != nil || x.files == before {
+			return x.files, x.bytes, err
 		}
 	}
-	return files, bytes, nil
+	return x.files, x.bytes, nil
 }
 
-func copyFileToZip(zw *zip.Writer, src, zipName string) (int64, error) {
-	f, err := os.Open(src)
+// mailFile identifies a message whatever its name is: Dovecot moves and copies
+// messages to other folders as links to the same file.
+type mailFile struct {
+	dev, ino uint64
+	mtime    int64
+}
+
+type mailExport struct {
+	zw    *zip.Writer
+	names map[string]bool   // folder and the part of the file name that never changes
+	seen  map[mailFile]bool // what is in the zip
+	files int
+	bytes int64
+}
+
+func (x *mailExport) addFolders(maildir string, again bool) error {
+	entries, err := os.ReadDir(maildir)
 	if err != nil {
-		return 0, fmt.Errorf("open mail file: %w", err)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read maildir: %w", err)
+	}
+	folders := []string{""}
+	for _, e := range entries {
+		if e.IsDir() && strings.Trim(e.Name(), ".") != "" && e.Name()[0] == '.' {
+			folders = append(folders, e.Name())
+		}
+	}
+	for _, folder := range folders {
+		if err := x.addFolder(maildir, folder, again); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addFolder writes the messages of one folder into the zip. Reading a message moves it
+// from new to cur, and marking it renames it there. So new comes first, and a file that
+// is gone is looked for under its new name. again: only what isn't in the zip at all yet.
+func (x *mailExport) addFolder(maildir, folder string, again bool) error {
+	dir := filepath.Join(maildir, folder)
+	for _, sub := range []string{"new", "cur"} {
+		entries, err := os.ReadDir(filepath.Join(dir, sub))
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return fmt.Errorf("read mail folder: %w", err)
+		}
+		for _, e := range entries {
+			base, _, _ := strings.Cut(e.Name(), ":")
+			if e.IsDir() || x.names[folder+"/"+base] {
+				continue
+			}
+			if err := x.addMail(dir, folder, sub, e.Name(), again); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (x *mailExport) addMail(dir, folder, sub, name string, again bool) error {
+	f, err := openMail(dir, sub, name)
+	if os.IsNotExist(err) {
+		return nil // deleted, or moved to another folder, where the next round finds it
+	}
+	if err != nil {
+		return fmt.Errorf("open mail file: %w", err)
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("open mail file: %w", err)
+	}
+	var id mailFile
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		id = mailFile{dev: uint64(st.Dev), ino: st.Ino, mtime: info.ModTime().UnixNano()}
+	}
+	if !again || !x.seen[id] {
+		n, err := copyFileToZip(x.zw, f, path.Join("messages", zipName(strings.TrimLeft(folder, ".")), sub, zipName(name)+".eml"))
+		if err != nil {
+			return err
+		}
+		x.files++
+		x.bytes += n
+	}
+	x.seen[id] = true
+	base, _, _ := strings.Cut(name, ":")
+	x.names[folder+"/"+base] = true
+	return nil
+}
+
+// zipName makes one part of a path in the zip harmless. People choose the names of their
+// folders, and some programs take a backslash for a separator when they unpack.
+func zipName(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '/' || r == '\\' || unicode.IsControl(r) {
+			return '_'
+		}
+		return r
+	}, s)
+}
+
+func openMail(dir, sub, name string) (*os.File, error) {
+	f, err := os.Open(filepath.Join(dir, sub, name))
+	for try := 0; os.IsNotExist(err) && try < 3; try++ {
+		base, _, _ := strings.Cut(name, ":")
+		entries, derr := os.ReadDir(filepath.Join(dir, "cur"))
+		if derr != nil {
+			return nil, derr
+		}
+		i := slices.IndexFunc(entries, func(e os.DirEntry) bool { b, _, _ := strings.Cut(e.Name(), ":"); return b == base })
+		if i < 0 {
+			break
+		}
+		f, err = os.Open(filepath.Join(dir, "cur", entries[i].Name()))
+	}
+	return f, err
+}
+
+func copyFileToZip(zw *zip.Writer, f *os.File, zipName string) (int64, error) {
 	w, err := zw.Create(zipName)
 	if err != nil {
 		return 0, fmt.Errorf("create zip entry: %w", err)

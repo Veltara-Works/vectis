@@ -614,6 +614,10 @@ type responseWriter struct {
 	bytesWritten int
 }
 
+// Unwrap lets http.ResponseController reach the underlying writer, so that a long
+// download can move its write deadline.
+func (rw *responseWriter) Unwrap() http.ResponseWriter { return rw.ResponseWriter }
+
 func (rw *responseWriter) WriteHeader(code int) {
 	rw.status = code
 	rw.ResponseWriter.WriteHeader(code)

@@ -140,6 +140,9 @@ func TestDSARExportEraseReconcile(t *testing.T) {
 	writeMail("cur", "1700000000.M1.host", "Subject: hello\r\n\r\nstored body one\r\n")
 	writeMail("new", "1700000001.M2.host", "Subject: world\r\n\r\nstored body two\r\n")
 
+	writeMail(".Sent/cur", "1700000002.M3.host:2,S", "Subject: sent\r\n\r\nsent body\r\n")
+	writeMail(".Archive.2026/new", "1700000003.M4.host", "Subject: kept\r\n\r\nkept body\r\n")
+
 	svc := dsar.NewService(domains, mailboxes, aliases, admins, messages, audit, tombstones, mailRoot, logger)
 
 	address := localPart + "@" + dom.Name
@@ -174,8 +177,8 @@ func TestDSARExportEraseReconcile(t *testing.T) {
 	if sum.Messages != 2 {
 		t.Errorf("export message metadata count = %d, want 2", sum.Messages)
 	}
-	if sum.MailFiles != 2 {
-		t.Errorf("export mail files = %d, want 2", sum.MailFiles)
+	if sum.MailFiles != 4 {
+		t.Errorf("export mail files = %d, want 4", sum.MailFiles)
 	}
 	if !sum.Webmail || len(asked) != 1 || asked[0] != "export "+address {
 		t.Errorf("export webmail data = %v, asked %q", sum.Webmail, asked)
@@ -193,6 +196,9 @@ func TestDSARExportEraseReconcile(t *testing.T) {
 		"webmail.json":                        false,
 		"messages/cur/1700000000.M1.host.eml": false,
 		"messages/new/1700000001.M2.host.eml": false,
+
+		"messages/Sent/cur/1700000002.M3.host:2,S.eml":     false,
+		"messages/Archive.2026/new/1700000003.M4.host.eml": false,
 	}
 	for _, f := range zr.File {
 		if _, ok := want[f.Name]; ok {

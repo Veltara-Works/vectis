@@ -122,6 +122,9 @@ func runDSARExport(cmd *cobra.Command, args []string) error {
 
 	sum, err := svc.Export(ctx, dsarSubject, nil, f)
 	if err != nil {
+		if st, serr := f.Stat(); serr == nil && st.Mode().IsRegular() {
+			_ = os.Remove(dsarOutput) // nobody should take a part for the whole
+		}
 		if errors.Is(err, dsar.ErrSubjectNotFound) {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Error: no mailbox found for %q\n", dsarSubject)
 			os.Exit(1)
