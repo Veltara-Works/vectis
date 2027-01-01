@@ -163,10 +163,10 @@ Spam-list field-level extensions to `PATCH /domains/{domainID}` (`spam_threshold
 | Method | Endpoint | Purpose | Auth |
 |--------|----------|---------|------|
 | GET | /api/v1/mailboxes | List mailboxes | session (domain_admin scoped) |
-| POST | /api/v1/mailboxes | Create mailbox (Argon2id password hash). 409 `ALIAS_EXISTS` if an active alias with the same address would take its mail; the same when PATCH switches a mailbox on again. 409 `OLD_MAIL_EXISTS` if an earlier mailbox with this address left mail or filter rules: send `existing_mail` as `delete` or `keep` | session |
+| POST | /api/v1/mailboxes | Create mailbox (Argon2id password hash). 409 `ALIAS_EXISTS` if an active alias with the same address would take its mail; the same when PATCH switches a mailbox on again. 409 `OLD_MAIL_EXISTS` if an earlier mailbox with this address left mail, filter rules, or webmail contacts and settings: send `existing_mail` as `delete` or `keep`. 503 `WEBMAIL_UNAVAILABLE` if the webmail doesn't answer and `existing_mail` isn't `keep` | session |
 | GET | /api/v1/mailboxes/{mailboxID} | Get mailbox details | session |
 | PATCH | /api/v1/mailboxes/{mailboxID} | Update mailbox (quota / password / display / active). Passwords have 8 to 128 characters, as when creating one (400 `WEAK_PASSWORD`) | session |
-| DELETE | /api/v1/mailboxes/{mailboxID} | Delete mailbox with its mail and filter rules (`X-Confirm-Delete: true`) | session |
+| DELETE | /api/v1/mailboxes/{mailboxID} | Delete mailbox with its mail, filter rules, and webmail contacts and settings (`X-Confirm-Delete: true`). `warning` in the answer if the webmail didn't answer | session |
 | GET | /api/v1/mailboxes/{mailboxID}/sieve | List Sieve scripts for mailbox | session |
 | GET | /api/v1/mailboxes/{mailboxID}/sieve/{scriptName} | Get one Sieve script | session |
 | PUT | /api/v1/mailboxes/{mailboxID}/sieve | Upsert Sieve script | session |

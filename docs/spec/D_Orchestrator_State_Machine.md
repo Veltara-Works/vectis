@@ -342,6 +342,7 @@ The orchestrator exposes these internal HTTP endpoints (Docker internal network 
 | POST | /internal/recreate/begin | `{}` | `{ state: "recreating", data: { reservation: "uuid" } }`; 409 `STATE_CONFLICT` (busy or self-update window) |
 | POST | /internal/recreate/cancel | `{ reservation }` | `{ state: "idle" }` |
 | POST | /internal/recreate | `{ reservation, services: ["api", ...], removed: ["clamav", ...] }` | `{ state: "idle", data: { result: { success, steps: [{service, action, success, error, seconds}], skipped } } }` — synchronous (up to 15 min); 400 `INVALID_RECREATE`, 409 `STATE_CONFLICT` |
+| POST | /internal/webmail/account | `{ address, remove: false }` | `{ data: { found: true } }`: whether the webmail has contacts, a signature and settings of this address; `remove: true` deletes them and ends its webmail sessions. In any state. `found: false` without webmail in the compose file, 503 `WEBMAIL_UNAVAILABLE` if it doesn't answer |
 | GET | /internal/status | — | `{ state: "idle", data: { last_operation: { job_id, type, state, started_at, ended_at, error } } }`; `ended_at` is absent while it runs |
 | GET | /internal/health | — | `{ healthy: true }` |
 
