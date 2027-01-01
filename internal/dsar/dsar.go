@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -181,27 +180,12 @@ func (s *Service) maildirPath(r *resolved) string {
 }
 
 // removeUserDir deletes the folder with a resolved subject's Maildir and filter
-// rules, and reports whether there was one. Like maildirPath it leaves crafted
-// addresses alone, and os.Root keeps the deletion inside mailRoot in any case.
+// rules, and reports whether there was one.
 func (s *Service) removeUserDir(r *resolved) (bool, error) {
 	if r.domain == nil {
 		return false, nil
 	}
-	dir, ok := maildir.UserDir("", r.domain.Name, r.localPart)
-	if !ok {
-		return false, nil
-	}
-	root, err := os.OpenRoot(s.mailRoot)
-	if err == nil {
-		defer root.Close()
-		if _, err = root.Lstat(dir); err == nil {
-			err = root.RemoveAll(dir)
-		}
-	}
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	return err == nil, err
+	return maildir.Remove(s.mailRoot, r.domain.Name, r.localPart)
 }
 
 // ---------------------------------------------------------------------------

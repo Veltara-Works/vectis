@@ -1,6 +1,7 @@
 import { useState, useEffect, FormEvent } from 'react'
 import { api, type DNSRecord } from '../api/client.ts'
 import BackupNotice from '../components/BackupNotice.tsx'
+import OldMailChoice, { isOldMail } from '../components/OldMailChoice.tsx'
 import { extractError } from '../lib/errors.ts'
 
 interface Domain {
@@ -52,6 +53,7 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
   const [mbForm, setMbForm] = useState({ local_part: '', password: '', display_name: '', quota_mb: '1024' })
   const [showPassword, setShowPassword] = useState(false)
   const [passwordError, setPasswordError] = useState('')
+  const [oldMailAt, setOldMailAt] = useState('')
   const [copied, setCopied] = useState('')
 
   // Step 5 — deliverability
@@ -186,8 +188,9 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
     })
   }
 
-  const handleCreateMailbox = async (e: FormEvent) => {
-    e.preventDefault()
+  const newAddress = `${mbForm.local_part}@${activeDomain?.name}`
+
+  const handleCreateMailbox = async (existing?: 'keep' | 'delete') => {
     if (!activeDomain) return
     setError(''); setSuccess('')
     const pwErr = validatePassword(mbForm.password)
@@ -196,13 +199,15 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
     try {
       const created = await api.createMailbox(
         activeDomain.id, mbForm.local_part, mbForm.password,
-        mbForm.display_name || undefined, parseInt(mbForm.quota_mb) || undefined
+        mbForm.display_name || undefined, parseInt(mbForm.quota_mb) || undefined, existing
       )
+      setOldMailAt('')
       setSuccess(`Mailbox ${created.local_part}@${activeDomain.name} created`)
       const mbs = await api.listMailboxes(activeDomain.id)
       setMailboxes(mbs || [])
       setStep(5)
     } catch (err: unknown) {
+      if (isOldMail(err)) { setOldMailAt(newAddress); return }
       setError(extractError(err, 'Failed to create mailbox'))
     }
   }
@@ -395,7 +400,7 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
           <p className="text-muted mb-1">
             Set up an email account on <strong>{activeDomain.name}</strong>. A welcome email with connection details will be delivered to the new mailbox.
           </p>
-          <form onSubmit={handleCreateMailbox}>
+          <form onSubmit={e => { e.preventDefault(); handleCreateMailbox() }}>
             <div className="form-group">
               <label>Username</label>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -434,7 +439,9 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
               <label>Quota (MB)</label>
               <input type="number" value={mbForm.quota_mb} onChange={e => setMbForm({ ...mbForm, quota_mb: e.target.value })} />
             </div>
-            <button className="btn" type="submit">Create Mailbox</button>
+            {oldMailAt === newAddress
+              ? <OldMailChoice address={newAddress} onChoose={handleCreateMailbox} onCancel={() => setOldMailAt('')} />
+              : <button className="btn" type="submit">Create Mailbox</button>}
           </form>
         </div>
       )}

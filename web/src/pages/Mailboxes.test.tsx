@@ -135,6 +135,31 @@ describe('MailboxesPage', () => {
     })
   })
 
+  it('asks what happens to the mail of an earlier mailbox', async () => {
+    mockApi.listDomains.mockResolvedValue([domain] as never)
+    mockApi.listMailboxes.mockResolvedValue([])
+    mockApi.createMailbox.mockRejectedValueOnce(Object.assign(new Error('There is still mail'), { code: 'OLD_MAIL_EXISTS' }))
+      .mockResolvedValueOnce({ id: 'mb1', local_part: 'bob' })
+    render(<MailboxesPage />)
+    const user = userEvent.setup()
+    await waitFor(() => expect(screen.getByText('Add Mailbox')).toBeEnabled())
+    await user.click(screen.getByText('Add Mailbox'))
+    const name = screen.getByPlaceholderText('e.g. john')
+    await user.type(name, 'bob')
+    await user.type(screen.getByPlaceholderText('Min 12 characters, letters + numbers'), 'SecurePass123!')
+    await user.click(screen.getByText('Create Mailbox'))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('earlier mailbox bob@test.com')
+    // The answer is for this address only.
+    await user.type(name, 'by')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await user.type(name, '{Backspace}{Backspace}')
+    await user.click(screen.getByText('Delete it and create the mailbox'))
+
+    expect(await screen.findByText('Mailbox bob@test.com created')).toBeInTheDocument()
+    expect(mockApi.createMailbox).toHaveBeenLastCalledWith('d1', 'bob', 'SecurePass123!', undefined, 1024, 'delete')
+  })
+
   it('suspends sending for an active mailbox', async () => {
     mockApi.listDomains.mockResolvedValue([domain] as never)
     mockApi.listMailboxes.mockResolvedValue([mailbox] as never)

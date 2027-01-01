@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/Veltara-Works/vectis/internal/maildir"
 	"github.com/Veltara-Works/vectis/internal/repository"
 )
 
@@ -21,6 +22,49 @@ func (s *Server) mailboxGetsItsMail(w http.ResponseWriter, r *http.Request, doma
 		return false
 	}
 	return true
+}
+
+// What to do with mail an earlier mailbox with the same address left behind.
+const (
+	existingMailKeep   = "keep"
+	existingMailDelete = "delete"
+)
+
+// oldMailDecided makes sure that a new mailbox doesn't show somebody the mail of
+// whoever had the address before, or keep their forwarding rules: if there is any,
+// the caller has to say what happens to it. On false, the answer has been written.
+// Call it last before creating the mailbox, because it may delete.
+func (s *Server) oldMailDecided(w http.ResponseWriter, r *http.Request, domain *repository.Domain, localPart, decision string) bool {
+	switch decision {
+	case existingMailKeep:
+		return true
+	case "", existingMailDelete:
+	default:
+		respondError(w, r, http.StatusBadRequest, "INVALID_EXISTING_MAIL", `existing_mail must be "keep" or "delete"`)
+		return false
+	}
+	var stored bool
+	var err error
+	if decision == existingMailDelete { // also empty folders: their names can say something
+		_, err = maildir.Remove(mailRoot, domain.Name, localPart)
+	} else {
+		stored, err = maildir.HasStored(mailRoot, domain.Name, localPart)
+	}
+	if err != nil {
+		s.logger.Error("look for the mail of an earlier mailbox failed", "error", err)
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to check for the mail of an earlier mailbox")
+		return false
+	}
+	if stored {
+		respondError(w, r, http.StatusConflict, "OLD_MAIL_EXISTS", oldMailMsg(localPart+"@"+domain.Name)+
+			" Send existing_mail: \"delete\" to delete it, or \"keep\" to give it to the new mailbox.")
+		return false
+	}
+	return true
+}
+
+func oldMailMsg(address string) string {
+	return fmt.Sprintf("There is still mail or a filter rule from an earlier mailbox %s.", address)
 }
 
 func mailboxWithoutMailMsg(address string) string {

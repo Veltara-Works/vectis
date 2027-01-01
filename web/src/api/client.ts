@@ -326,8 +326,8 @@ export const api = {
       quota_mb: number; active: boolean; created_at: string;
       send_suspended?: boolean; send_suspended_reason?: string
     }>>('GET', `/mailboxes?domain_id=${domainId}`),
-  createMailbox: (domain_id: string, local_part: string, password: string, display_name?: string, quota_mb?: number) =>
-    request<{ id: string; local_part: string }>('POST', '/mailboxes', { domain_id, local_part, password, display_name, quota_mb }),
+  createMailbox: (domain_id: string, local_part: string, password: string, display_name?: string, quota_mb?: number, existing_mail?: 'keep' | 'delete') =>
+    request<{ id: string; local_part: string }>('POST', '/mailboxes', { domain_id, local_part, password, display_name, quota_mb, existing_mail }),
   updateMailbox: (id: string, updates: { password?: string; display_name?: string; quota_mb?: number; active?: boolean }) =>
     request<{ id: string }>('PATCH', `/mailboxes/${id}`, updates),
   deleteMailbox: (id: string) =>

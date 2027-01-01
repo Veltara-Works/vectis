@@ -38,6 +38,10 @@ type createMailboxRequest struct {
 	Password    string  `json:"password"`
 	DisplayName *string `json:"display_name,omitempty"`
 	QuotaMB     *int    `json:"quota_mb,omitempty"`
+
+	// ExistingMail says what happens to mail an earlier mailbox with this address
+	// left on the disk: "delete", or "keep" to give it to the new mailbox.
+	ExistingMail string `json:"existing_mail,omitempty"`
 }
 
 type updateMailboxRequest struct {
@@ -197,6 +201,9 @@ func (s *Server) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.logger.Error("hash password failed", "error", err)
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to hash password")
+		return
+	}
+	if !s.oldMailDecided(w, r, domain, req.LocalPart, req.ExistingMail) {
 		return
 	}
 
@@ -376,10 +383,10 @@ func (s *Server) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
 	if domain, derr := s.domains.GetByID(r.Context(), mb.DomainID); derr == nil && domain != nil {
 		// A row from before validLocalPart can still hold an unsafe name. Its
 		// path may be someone else's mail, so leave the disk alone.
-		if userDir, safe := maildir.UserDir(mailRoot, domain.Name, mb.LocalPart); !safe {
+		if _, safe := maildir.UserDir(mailRoot, domain.Name, mb.LocalPart); !safe {
 			s.logger.Error("maildir purge refused: unsafe path", "mailbox_id", mailboxID, "local_part", mb.LocalPart)
-		} else if rmErr := os.RemoveAll(userDir); rmErr != nil {
-			s.logger.Warn("maildir purge failed after mailbox delete", "path", userDir, "error", rmErr)
+		} else if _, rmErr := maildir.Remove(mailRoot, domain.Name, mb.LocalPart); rmErr != nil {
+			s.logger.Warn("maildir purge failed after mailbox delete", "mailbox_id", mailboxID, "error", rmErr)
 		} else {
 			maildirPurged = true
 		}

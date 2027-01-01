@@ -173,6 +173,51 @@ func TestMailboxName_CannotEscapeDomainFolder(t *testing.T) {
 	}
 }
 
+// A new mailbox must not show its owner the mail of whoever had the address before,
+// unless the admin says so.
+func TestCreateMailbox_MailOfAnEarlierMailbox(t *testing.T) {
+	env := setupTestEnv(t)
+	domainID, domain := seedDomain(t, env)
+	domainDir := filepath.Join("/var/vectis/mail", domain)
+	t.Cleanup(func() { os.RemoveAll(domainDir) })
+	letter := func(name string) string { return filepath.Join(domainDir, name, "Maildir/cur/old.mail") }
+	leave := func(name string) {
+		if err := os.MkdirAll(filepath.Dir(letter(name)), 0700); err != nil {
+			t.Skipf("cannot create %s: %v", domainDir, err)
+		}
+		if err := os.WriteFile(letter(name), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create := func(name, more string) (int, string) {
+		return statusAndCode(t, env.doRequest(t, "POST", "/api/v1/mailboxes",
+			fmt.Sprintf(`{"domain_id":%q,"local_part":%q,"password":"long-enough-pw"%s}`, domainID, name, more)))
+	}
+	leave("kept")
+	leave("gone")
+	for _, tc := range []struct {
+		name, more string
+		status     int
+		code       string
+		mailThere  bool
+	}{
+		{"kept", "", 409, "OLD_MAIL_EXISTS", true},
+		{"KEPT", "", 409, "OLD_MAIL_EXISTS", true},
+		{"kept", `,"existing_mail":"perhaps"`, 400, "INVALID_EXISTING_MAIL", true},
+		{"kept", `,"existing_mail":"keep"`, 201, "", true},
+		{"gone", `,"existing_mail":"delete"`, 201, "", false},
+		{"new", "", 201, "", false},
+		// An address that is in use must not lose its mail.
+		{"kept", `,"existing_mail":"delete"`, 409, "MAILBOX_EXISTS", true},
+	} {
+		status, code := create(tc.name, tc.more)
+		_, err := os.Stat(letter(strings.ToLower(tc.name)))
+		if status != tc.status || code != tc.code || (err == nil) != tc.mailThere {
+			t.Errorf("%s%s: got %d %s, mail there %v; want %d %s, %v", tc.name, tc.more, status, code, err == nil, tc.status, tc.code, tc.mailThere)
+		}
+	}
+}
+
 // A webhook without a domain covers all domains, so a scoped key has to name one
 // of its own.
 func TestScopedAPIKey_NoServerWideWebhook(t *testing.T) {
