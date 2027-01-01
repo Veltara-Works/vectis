@@ -29,7 +29,7 @@ const dns: Awaited<ReturnType<typeof api.dnsRecords>> = {
     { id: 'spf', type: 'TXT', name: 'test.com', value: 'v=spf1 mx a -all', required: true },
     { id: 'dkim', type: 'TXT', name: 'vectis._domainkey.test.com', value: 'v=DKIM1; k=rsa; p=abc', required: true, host: 'vectis._domainkey', zone: 'test.com' },
     { id: 'dmarc', type: 'TXT', name: '_dmarc.test.com', value: 'v=DMARC1; p=quarantine; rua=mailto:dmarc@test.com; fo=1', required: false },
-    { id: 'verification', type: 'TXT', name: 'test.com', value: 'tok123', required: true },
+    { id: 'verification', type: 'TXT', name: 'test.com', value: 'tok123', required: false },
     { id: 'server_spf', type: 'TXT', name: 'box7.example.net', value: 'v=spf1 a -all', required: false },
   ],
 }
@@ -87,6 +87,9 @@ describe('SetupWizard', () => {
     // The records are the server's, the same as on the Deliverability page.
     for (const r of dns.records) expect(screen.getAllByText(r.value)[0]).toBeInTheDocument()
     expect(screen.queryByText('mail.test.com')).not.toBeInTheDocument()
+    // Step 3 says that verifying can wait, so this record isn't called required.
+    expect(screen.getAllByText('required')).toHaveLength(3)
+    expect(screen.getByText('optional').parentElement).toHaveTextContent('Verification')
     // The short name where the server knows it, otherwise the full one.
     const copied = vi.spyOn(navigator.clipboard, 'writeText')
     await user.click(screen.getByRole('button', { name: 'Copy name of the DKIM Record' }))

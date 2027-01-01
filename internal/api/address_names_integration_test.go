@@ -235,6 +235,9 @@ func TestDNSRecords(t *testing.T) {
 	if v, _ := got["verification"]["value"].(string); v == "" {
 		t.Error("the verification record of an unverified domain is missing")
 	}
+	if got["verification"]["required"] != false || got["mx"]["required"] != true {
+		t.Error("mail works without the verification record, so only the others are required")
+	}
 
 	if _, err := env.pool.Exec(context.Background(), `UPDATE domains SET verification_status = 'verified' WHERE id = $1`, domainID); err != nil {
 		t.Fatal(err)

@@ -301,7 +301,7 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
           <div className="card">
             <h3 style={{ marginTop: 0, marginBottom: '0.5rem' }}>Configure DNS Records</h3>
             <p className="text-muted mb-1">
-              The records below are required for email delivery and security.
+              Your domain needs these records for email delivery and security.
               Add them where <strong>{activeDomain.name}</strong>'s DNS is
               managed — usually your domain registrar (GoDaddy, Namecheap,
               etc.) or <strong>Cloudflare</strong> if your nameservers point
@@ -322,8 +322,15 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
             <div className="card" key={rec.id}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <strong>{recordTitles[rec.id]}</strong>
-                <span className={`badge ${rec.required ? 'badge-warning' : 'badge-success'}`}>{rec.required ? 'required' : 'recommended'}</span>
+                <span className={`badge ${rec.required ? 'badge-warning' : 'badge-success'}`}>
+                  {rec.required ? 'required' : rec.id === 'verification' ? 'optional' : 'recommended'}
+                </span>
               </div>
+              {rec.id === 'verification' && (
+                <p className="text-muted" style={{ fontSize: '0.85rem', margin: '0.5rem 0 0' }}>
+                  Marks the domain as verified in Vectis. Mail works without it, and you can add it later.
+                </p>
+              )}
               {rec.id === 'server_spf' && (
                 <p className="text-muted" style={{ fontSize: '0.85rem', margin: '0.5rem 0 0' }}>
                   Lets password reset and alert emails from this server reach other mail providers.
