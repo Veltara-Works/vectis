@@ -215,6 +215,9 @@ export interface DNSRecord {
   value: string
   priority?: number
   required: boolean
+  // The name split the way most DNS providers ask for it; absent when the zone isn't certain.
+  host?: string
+  zone?: string
 }
 
 export const api = {

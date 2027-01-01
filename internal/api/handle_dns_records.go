@@ -20,6 +20,11 @@ type dnsRecord struct {
 	Value    string `json:"value"`
 	Priority int    `json:"priority,omitempty"`
 	Required bool   `json:"required"`
+
+	// Host is Name without Zone, the domain as the DNS provider manages it, or "@"
+	// for Zone itself. Both are left out when the zone isn't certain.
+	Host string `json:"host,omitempty"`
+	Zone string `json:"zone,omitempty"`
 }
 
 func (s *Server) handleGetDNSRecords(w http.ResponseWriter, r *http.Request) {
@@ -33,8 +38,10 @@ func (s *Server) handleGetDNSRecords(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusNotFound, "NOT_FOUND", "Domain not found")
 		return
 	}
+	records := s.dnsRecords(domain)
+	setHosts(r.Context(), publicDNSResolver, records, domain.Name, s.hostname)
 	respond(w, r, http.StatusOK, map[string]any{
-		"domain": domain.Name, "server": s.hostname, "records": s.dnsRecords(domain),
+		"domain": domain.Name, "server": s.hostname, "records": records,
 	})
 }
 

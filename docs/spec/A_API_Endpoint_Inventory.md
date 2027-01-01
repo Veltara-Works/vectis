@@ -116,7 +116,7 @@ An admin with TOTP enabled needs a code to sign in and to remove TOTP. The steps
 | GET | /api/v1/domains | List domains | session (domain_admin scoped in handler) |
 | GET | /api/v1/domains/{domainID} | Get domain details | session |
 | GET | /api/v1/domains/{domainID}/dkim | DKIM public key as DNS TXT record | session |
-| GET | /api/v1/domains/{domainID}/dns | The DNS records to publish for the domain: `server` (this server's hostname) and `records`, each with `id` (`mx`, `spf`, `dkim`, `dkim_next`, `dmarc`, `verification`, `server_spf`), `type`, `name`, `value`, `priority` (MX) and `required`. `verification` only until the domain is verified, `dkim` only once it has a key, `dkim_next` only while a new key waits to replace it | session |
+| GET | /api/v1/domains/{domainID}/dns | The DNS records to publish for the domain: `server` (this server's hostname) and `records`, each with `id` (`mx`, `spf`, `dkim`, `dkim_next`, `dmarc`, `verification`, `server_spf`), `type`, `name`, `value`, `priority` (MX), `required`, and `host` and `zone`: the name split the way most DNS providers ask for it (`@` for the zone itself), left out when the zone isn't certain. `verification` only until the domain is verified, `dkim` only once it has a key, `dkim_next` only while a new key waits to replace it | session |
 | GET | /api/v1/domains/{domainID}/deliverability | Run SPF/DKIM/DMARC/PTR/TLS checks | session |
 | POST | /api/v1/domains | Create domain (triggers DKIM keygen) | admin+ |
 | PATCH | /api/v1/domains/{domainID} | Update domain settings | admin+ |

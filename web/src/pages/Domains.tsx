@@ -44,7 +44,7 @@ export default function DomainsPage({ features = [] }: DomainsPageProps) {
   const [dkimInfo, setDkimInfo] = useState<{ dns_name: string; dns_value: string } | null>(null)
   const [verifyInfo, setVerifyInfo] = useState<{ domain: string; token: string; name: string } | null>(null)
 
-  const [dkimDomain, setDkimDomain] = useState<{ id: string; name: string } | null>(null)
+  const [dkimDomain, setDkimDomain] = useState<{ id: string; name: string; signed: boolean } | null>(null)
 
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editSpamThreshold, setEditSpamThreshold] = useState('')
@@ -378,7 +378,7 @@ export default function DomainsPage({ features = [] }: DomainsPageProps) {
                         {hasAdvancedSpam ? 'Spam lists' : 'DMARC rejections'}
                       </Link>
                       <button className="btn btn-sm" style={{ marginLeft: '0.25rem' }} onClick={() => {
-                        setDkimInfo(null); setDkimDomain({ id: d.id, name: d.name }); window.scrollTo?.({ top: 0 })
+                        setDkimInfo(null); setDkimDomain({ id: d.id, name: d.name, signed: d.active && d.dkim_enabled }); window.scrollTo?.({ top: 0 })
                       }}>DKIM key</button>
                       <button className="btn btn-sm btn-danger" style={{ marginLeft: '0.25rem' }} onClick={() => handleDelete(d.id, d.name)}>Delete</button>
                     </>
