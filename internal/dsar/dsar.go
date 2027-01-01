@@ -28,7 +28,9 @@ import (
 	"time"
 
 	"github.com/Veltara-Works/vectis/internal/maildir"
+	"github.com/Veltara-Works/vectis/internal/orchestrator"
 	"github.com/Veltara-Works/vectis/internal/repository"
+	"github.com/Veltara-Works/vectis/internal/webmail"
 )
 
 // ErrSubjectNotFound is returned when no mailbox exists for the requested
@@ -36,6 +38,9 @@ import (
 // mailbox owner. (An operator admin account that merely shares the address is
 // not auto-erased — see Erase.)
 var ErrSubjectNotFound = errors.New("dsar: no mailbox found for subject")
+
+// ErrWebmailUnavailable is returned by Export if the webmail doesn't answer.
+var ErrWebmailUnavailable = errors.New("the webmail doesn't answer")
 
 // FormatVersion is stamped into account.json so downstream tooling can detect
 // the export schema.
@@ -54,9 +59,8 @@ type Service struct {
 	mailRoot   string // base of the Maildir tree, e.g. /var/vectis/mail
 	logger     *slog.Logger
 
-	// RemoveWebmail deletes what the webmail keeps about an address (contacts,
-	// signature, settings) and reports whether there was anything. nil: no webmail.
-	RemoveWebmail func(ctx context.Context, address string) (bool, error)
+	// Webmail is the webmail contacts, signatures and settings. nil: there are none.
+	Webmail *webmail.Accounts
 }
 
 // NewService builds a DSAR service. mailRoot is the on-disk base of the Maildir
@@ -198,11 +202,14 @@ func (s *Service) removeUserDir(r *resolved) (bool, error) {
 
 // ExportSummary reports what an export produced.
 type ExportSummary struct {
-	SubjectEmail string `json:"subject_email"`
-	Messages     int    `json:"messages"`
-	MailFiles    int    `json:"mail_files"`
-	Aliases      int    `json:"aliases"`
-	Bytes        int64  `json:"bytes"`
+	SubjectEmail    string `json:"subject_email"`
+	Messages        int    `json:"messages"`
+	MailFiles       int    `json:"mail_files"`
+	Aliases         int    `json:"aliases"`
+	Bytes           int64  `json:"bytes"`
+	Webmail         bool   `json:"webmail"`                     // webmail.json is in the export
+	WebmailOff      bool   `json:"webmail_off,omitempty"`       // webmail data may exist that can't be read now
+	WebmailTooLarge bool   `json:"webmail_too_large,omitempty"` // it is not in the export
 }
 
 // SubjectHasMailbox reports whether a live mailbox exists for subject. Handlers
@@ -218,8 +225,10 @@ func (s *Service) SubjectHasMailbox(ctx context.Context, subject string) (bool, 
 }
 
 // Export writes a DSAR access package (zip) for subject to w. The zip contains
-// account.json (Art.15 metadata) and the subject's raw message files under
-// messages/. Returns ErrSubjectNotFound if the subject has no mailbox.
+// account.json (Art.15 metadata), webmail.json (contacts, signatures and settings of the
+// webmail, if there are any) and the subject's raw message files under messages/.
+// Returns ErrSubjectNotFound if the subject has no mailbox, and ErrWebmailUnavailable,
+// before anything is written, if the webmail doesn't answer.
 // requestedBy is the super-admin's UUID (API) or nil (operator CLI).
 func (s *Service) Export(ctx context.Context, subject string, requestedBy *string, w io.Writer) (ExportSummary, error) {
 	var sum ExportSummary
@@ -241,12 +250,37 @@ func (s *Service) Export(ctx context.Context, subject string, requestedBy *strin
 		return sum, err
 	}
 
+	// Before anything is written: an export without this part must not look complete.
+	var contacts orchestrator.WebmailAccount
+	if s.Webmail != nil {
+		if contacts, err = s.Webmail.Export(ctx, r.localPart+"@"+domainOf(r)); err != nil {
+			return sum, fmt.Errorf("%w: %w", ErrWebmailUnavailable, err)
+		}
+	}
+
 	zw := zip.NewWriter(w)
 
 	account := s.buildAccount(r, msgs, aliases)
+	if notes, ok := account["notes"].([]string); ok {
+		switch {
+		case contacts.Data != nil:
+			account["notes"] = append(notes, "The webmail contacts, signatures, saved replies and settings of this subject are in webmail.json.")
+		case contacts.TooLarge:
+			account["notes"] = append(notes, "NOT INCLUDED: the webmail contacts, signatures, saved replies and settings of this subject, because they are too large (more than 16 MB). The contacts can be exported in the webmail itself (Contacts, Export).")
+		case contacts.Off:
+			account["notes"] = append(notes, "Webmail is switched off on this server. If the subject used it before, its database still has contacts and settings that are not in this export.")
+		}
+	}
 	if err := writeJSONEntry(zw, "account.json", account); err != nil {
 		_ = zw.Close()
 		return sum, err
+	}
+
+	if contacts.Data != nil {
+		if err := writeJSONEntry(zw, "webmail.json", contacts.Data); err != nil {
+			_ = zw.Close()
+			return sum, err
+		}
 	}
 
 	mailFiles, mailBytes, err := s.addMaildir(zw, s.maildirPath(r))
@@ -263,13 +297,16 @@ func (s *Service) Export(ctx context.Context, subject string, requestedBy *strin
 	sum.Aliases = len(aliases)
 	sum.MailFiles = mailFiles
 	sum.Bytes = mailBytes
+	sum.Webmail = contacts.Data != nil
+	sum.WebmailOff = contacts.Off
+	sum.WebmailTooLarge = contacts.TooLarge
 
 	// Record the access request itself against the requesting actor (a valid
 	// admin UUID from the API, or nil for an operator CLI run — never a sentinel
 	// string, which would fail the audit_log.admin_id UUID FK).
 	if s.audit != nil {
 		if err := s.audit.Log(ctx, requestedBy, "dsar.export", "data_subject", nil, map[string]any{
-			"subject": subject, "messages": sum.Messages, "mail_files": sum.MailFiles, "aliases": sum.Aliases,
+			"subject": subject, "messages": sum.Messages, "mail_files": sum.MailFiles, "aliases": sum.Aliases, "webmail": sum.Webmail, "webmail_too_large": sum.WebmailTooLarge,
 		}, nil); err != nil {
 			s.logger.Warn("dsar: failed to audit export", "error", err)
 		}
@@ -369,6 +406,7 @@ func disclosure() map[string]any {
 			"Message metadata (sender, recipients, subject, size, status, timestamps)",
 			"Message content (the mailbox's stored mail)",
 			"Aliases that forward to or from the subject",
+			"Webmail data (contacts, signatures, saved replies and settings)",
 		},
 		"recipients": "Message recipients and their mail providers; spam/deliverability services configured by the operator.",
 		"retention":  "Governed by the operator's retention configuration (see the data-retention sweeper) and the mailbox's own lifecycle.",
@@ -451,6 +489,7 @@ type EraseResult struct {
 	MailboxDeleted  bool   `json:"mailbox_deleted"`
 	MaildirRemoved  bool   `json:"maildir_removed"`
 	WebmailRemoved  bool   `json:"webmail_removed"`        // contacts, signature and settings
+	WebmailPending  bool   `json:"webmail_pending"`        // the same, deleted as soon as the webmail can be reached
 	AdminRetained   bool   `json:"admin_account_retained"` // a same-address operator account was left in place
 	TombstoneID     string `json:"tombstone_id"`
 }
@@ -477,11 +516,10 @@ func (s *Service) Erase(ctx context.Context, subject string, erasedBy *string) (
 	res.SubjectEmail = subject
 	res.AdminRetained = r.admin != nil
 
-	// Before the mailbox itself: if the webmail doesn't answer, the erasure can be repeated.
-	// A backup doesn't contain this data, so ReconcileTombstones has nothing to do here.
-	if s.RemoveWebmail != nil {
-		if res.WebmailRemoved, err = s.RemoveWebmail(ctx, r.localPart+"@"+domainOf(r)); err != nil {
-			return res, fmt.Errorf("remove the webmail contacts and settings: %w", err)
+	// First on the list: a repeated erasure no longer finds the mailbox.
+	if s.Webmail != nil {
+		if err := s.Webmail.OrderErasure(ctx, r.localPart+"@"+domainOf(r)); err != nil {
+			return res, err
 		}
 	}
 
@@ -501,6 +539,19 @@ func (s *Service) Erase(ctx context.Context, subject string, erasedBy *string) (
 	}
 	res.TombstoneID = tomb.ID
 
+	// After the mailbox, so that nobody can sign in to the webmail again in between.
+	if s.Webmail != nil {
+		removal, err := s.Webmail.Erase(ctx, r.localPart+"@"+domainOf(r))
+		if err != nil {
+			return res, fmt.Errorf("remove the webmail contacts and settings: %w", err)
+		}
+		res.WebmailRemoved, res.WebmailPending = removal.Found, removal.Later
+		if removal.Later {
+			s.logger.Warn("dsar: the webmail contacts and settings will be deleted as soon as the webmail can be reached",
+				"subject", subject, "switched_off", removal.Off, "cause", removal.Cause)
+		}
+	}
+
 	if s.audit != nil {
 		if err := s.audit.Log(ctx, erasedBy, "dsar.erase", "data_subject", nil, map[string]any{
 			"subject":                  subject,
@@ -509,6 +560,7 @@ func (s *Service) Erase(ctx context.Context, subject string, erasedBy *string) (
 			"mailbox_deleted":          res.MailboxDeleted,
 			"maildir_removed":          res.MaildirRemoved,
 			"webmail_removed":          res.WebmailRemoved,
+			"webmail_pending":          res.WebmailPending,
 			"admin_account_retained":   res.AdminRetained,
 			"tombstone_id":             res.TombstoneID,
 		}, nil); err != nil {
@@ -619,6 +671,12 @@ func (s *Service) ReconcileTombstones(ctx context.Context) (ReconcileSummary, er
 		if err != nil {
 			s.logger.Error("dsar: reconcile purge failed", "subject", t.SubjectEmail, "error", err)
 			continue
+		}
+		// The restored database may not know any more that this was still to be done.
+		if c.mailboxDeleted && s.Webmail != nil {
+			if _, err := s.Webmail.Erase(ctx, r.localPart+"@"+domainOf(r)); err != nil {
+				s.logger.Error("dsar: reconcile webmail data failed", "subject", t.SubjectEmail, "error", err)
+			}
 		}
 		resurrected := c.messages > 0 || c.aliases > 0 || c.mailboxDeleted || c.maildirRemoved
 		if resurrected {

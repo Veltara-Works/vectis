@@ -42,6 +42,7 @@ import (
 	vectistls "github.com/Veltara-Works/vectis/internal/tls"
 	"github.com/Veltara-Works/vectis/internal/updatecheck"
 	"github.com/Veltara-Works/vectis/internal/validonx"
+	"github.com/Veltara-Works/vectis/internal/webmail"
 )
 
 // Server is the Vectis API server.
@@ -91,6 +92,8 @@ type Server struct {
 	scimTokens   *repository.SCIMTokenRepo
 
 	erasureTombstones *repository.ErasureTombstoneRepo
+	webmail           *webmail.Accounts
+	stopWebmailPurger context.CancelFunc
 
 	// Native IMAP import (admin-triggered external-account onboarding).
 	importJobs    *repository.IMAPImportRepo
@@ -251,6 +254,7 @@ func New(db *pgxpool.Pool, vk valkey.Client, cfg Config, logger *slog.Logger) *S
 		resetTokens:        repository.NewPasswordResetRepo(db),
 		scimTokens:         repository.NewSCIMTokenRepo(db),
 		erasureTombstones:  repository.NewErasureTombstoneRepo(db),
+		webmail:            &webmail.Accounts{Purges: repository.NewWebmailPurgeRepo(db)},
 		importJobs:         repository.NewIMAPImportRepo(db, importEncKey),
 		dovecotTokens:      repository.NewDovecotAuthTokenRepo(db),
 		totpManager:        auth.NewTOTPManager(cfg.CookieSecret, cfg.Hostname),
@@ -292,6 +296,9 @@ func New(db *pgxpool.Pool, vk valkey.Client, cfg Config, logger *slog.Logger) *S
 		} else if cfg.OrchestratorToken != "" {
 			s.orchClient = orchestrator.NewClient(cfg.OrchestratorURL, cfg.OrchestratorToken)
 		}
+	}
+	if s.orchClient != nil {
+		s.webmail.Ask = s.orchClient.WebmailAccount
 	}
 
 	// Register Prometheus metrics collector on the default registry. In
@@ -1032,6 +1039,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.StopAuditPruner()
 	s.StopRetentionSweeper()
 	s.StopUpdateChecker()
+	s.StopWebmailPurger()
 	s.StopSessionCleaner()
 	s.StopImportWorker()
 	s.StopBackupScheduler()

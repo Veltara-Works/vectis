@@ -1,10 +1,13 @@
 package orchestrator
 
 import (
+	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -29,11 +32,12 @@ func TestValidWebmailAddress(t *testing.T) {
 }
 
 func TestWebmailResult(t *testing.T) {
-	for out, want := range map[string]bool{
-		"\nVECTIS-RESULT {\"found\":true}\n":                      true,
-		"[notice] something\n\nVECTIS-RESULT {\"found\":false}\n": false,
+	for out, want := range map[string]WebmailAccount{
+		"\nVECTIS-RESULT {\"found\":true}\n":                            {Found: true},
+		"[notice] something\n\nVECTIS-RESULT {\"found\":false}\n":       {},
+		"\nVECTIS-RESULT {\"found\":true,\"data\":{\"accounts\":[]}}\n": {Found: true, Data: json.RawMessage(`{"accounts":[]}`)},
 	} {
-		if got, err := webmailResult(out); err != nil || got != want {
+		if got, err := webmailResult(out); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%q: got %v %v, want %v", out, got, err, want)
 		}
 	}
@@ -59,8 +63,10 @@ func TestWebmailAccountRequestRefused(t *testing.T) {
 		auth, body string
 		want       int
 	}{
-		{"", `{"address":"bob@example.com","remove":true}`, http.StatusUnauthorized},
-		{"Bearer tok", `{"address":"bob","remove":true}`, http.StatusBadRequest},
+		{"", `{"address":"bob@example.com","action":"remove"}`, http.StatusUnauthorized},
+		{"Bearer tok", `{"address":"bob","action":"remove"}`, http.StatusBadRequest},
+		{"Bearer tok", `{"address":"bob@example.com","remove":true}`, http.StatusBadRequest},
+		{"Bearer tok", `{"address":"bob@example.com","action":"drop"}`, http.StatusBadRequest},
 		{"Bearer tok", `nonsense`, http.StatusBadRequest},
 	} {
 		r := httptest.NewRequest(http.MethodPost, "/internal/webmail/account", strings.NewReader(tc.body))
@@ -72,5 +78,32 @@ func TestWebmailAccountRequestRefused(t *testing.T) {
 		if w.Code != tc.want {
 			t.Errorf("%s: got %d, want %d", tc.body, w.Code, tc.want)
 		}
+	}
+}
+
+// An export can be much larger than the other answers of the orchestrator.
+func TestClientWebmailAccountLargeExport(t *testing.T) {
+	data := `{"accounts":["` + strings.Repeat("x", 3<<20) + `"]}`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req WebmailRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Action != WebmailExport {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		io.WriteString(w, `{"data":{"found":true,"data":`+data+`}}`)
+	}))
+	defer ts.Close()
+	acc, err := NewClient(ts.URL, "tok").WebmailAccount(context.Background(), WebmailRequest{Address: "bob@example.com", Action: WebmailExport})
+	if err != nil || !acc.Found || string(acc.Data) != data {
+		t.Errorf("got found %v, %d bytes, %v", acc.Found, len(acc.Data), err)
+	}
+}
+
+// During an update the old orchestrator doesn't know the request yet: that is no answer, not "nothing found".
+func TestClientWebmailAccountOldOrchestrator(t *testing.T) {
+	ts := httptest.NewServer(http.NotFoundHandler())
+	defer ts.Close()
+	if _, err := NewClient(ts.URL, "tok").WebmailAccount(context.Background(), WebmailRequest{Address: "bob@example.com", Action: WebmailLook}); err == nil {
+		t.Error("no error")
 	}
 }

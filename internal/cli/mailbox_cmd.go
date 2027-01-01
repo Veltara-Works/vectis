@@ -12,7 +12,10 @@ import (
 
 	"github.com/Veltara-Works/vectis/internal/auth"
 	"github.com/Veltara-Works/vectis/internal/maildir"
+	"github.com/Veltara-Works/vectis/internal/orchestrator"
 	"github.com/Veltara-Works/vectis/internal/repository"
+	"github.com/Veltara-Works/vectis/internal/webmail"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 )
 
@@ -135,7 +138,11 @@ func runMailboxAdd(cmd *cobra.Command, args []string) error {
 	mboxRepo := repository.NewMailboxRepo(pool)
 	localPart = repository.NormalizeLocalPart(localPart)
 	address := localPart + "@" + domain.Name
-	existing, _ := mboxRepo.GetByEmail(ctx, domain.ID, localPart)
+	existing, err := mboxRepo.GetByEmail(ctx, domain.ID, localPart)
+	if err != nil { // not "there is none": what an earlier mailbox left may be deleted below
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
+		os.Exit(1)
+	}
 	if existing != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: mailbox %s already exists\n", address)
 		os.Exit(1)
@@ -156,19 +163,21 @@ func runMailboxAdd(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: the mailbox isn't created: %s\n", err)
 		os.Exit(1)
 	}
-	stored := false
-	if mailboxExistingMail != "keep" {
-		if stored, err = webmailAccount(ctx, cmd, address, mailboxExistingMail == "delete"); err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Error: the mailbox isn't created: look for webmail contacts and settings of an earlier mailbox: %s\n"+
-				"Try again in a minute, or use --existing-mail keep if the address stays with the same person.\n", err)
-			os.Exit(1)
-		}
+	contacts := webmailAccounts(cmd, pool)
+	webmailUnavailable := func(err error) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: the mailbox isn't created: look for webmail contacts and settings of an earlier mailbox: %s\n"+
+			"Try again in a minute, or use --existing-mail keep if the address stays with the same person.\n", err)
+		os.Exit(1)
 	}
 	if mailboxExistingMail == "" {
+		stored, err := maildir.HasStored(root, domain.Name, localPart)
+		if err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Error: look for the mail of an earlier mailbox: %s\n", err)
+			os.Exit(1)
+		}
 		if !stored {
-			if stored, err = maildir.HasStored(root, domain.Name, localPart); err != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Error: look for the mail of an earlier mailbox: %s\n", err)
-				os.Exit(1)
+			if stored, err = contacts.Left(ctx, address); err != nil {
+				webmailUnavailable(err)
 			}
 		}
 		if stored {
@@ -197,13 +206,32 @@ func runMailboxAdd(cmd *cobra.Command, args []string) error {
 		input.QuotaMB = &mailboxQuota
 	}
 
-	if mailboxExistingMail == "delete" {
+	// Looking and deleting can take a while, so each step has its own time limit.
+	ctx, cancelCreate := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancelCreate()
+	switch mailboxExistingMail {
+	case "keep":
+		if err := contacts.Keep(ctx, address); err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
+			os.Exit(1)
+		}
+	case "delete":
+		removal, err := contacts.Remove(ctx, address)
+		if err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
+			os.Exit(1)
+		}
+		if removal.Later && !removal.Off {
+			webmailUnavailable(removal.Cause)
+		}
 		if _, err := maildir.Remove(root, domain.Name, localPart); err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Error: delete the mail of the earlier mailbox: %s\n", err)
 			os.Exit(1)
 		}
 	}
-	mailbox, err := mboxRepo.Create(ctx, input)
+	createCtx, cancelInsert := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelInsert()
+	mailbox, err := mboxRepo.Create(createCtx, input)
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
 		os.Exit(1)
@@ -305,14 +333,18 @@ func insideAPIContainer() bool {
 	return err != nil
 }
 
-// webmailAccount reports whether the webmail has contacts, a signature and settings
-// of address, and deletes them with remove.
-func webmailAccount(ctx context.Context, cmd *cobra.Command, address string, remove bool) (bool, error) {
-	client, err := newOrchestratorClient(cmd)
-	if err != nil {
-		return false, err
+// webmailAccounts looks after the webmail data of this server's mailboxes.
+func webmailAccounts(cmd *cobra.Command, pool *pgxpool.Pool) *webmail.Accounts {
+	return &webmail.Accounts{
+		Purges: repository.NewWebmailPurgeRepo(pool),
+		Ask: func(ctx context.Context, req orchestrator.WebmailRequest) (orchestrator.WebmailAccount, error) {
+			client, err := newOrchestratorClient(cmd)
+			if err != nil {
+				return orchestrator.WebmailAccount{}, err
+			}
+			return client.WebmailAccount(ctx, req)
+		},
 	}
-	return client.WebmailAccount(ctx, address, remove)
 }
 
 // storedMailRoot returns the folder with everybody's mail. Inside the api container
@@ -421,10 +453,11 @@ func runMailboxRemove(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	webmailDeleted := false
+	var contacts webmail.Removal
 	if !mailboxKeepMail {
-		if webmailDeleted, err = webmailAccount(ctx, cmd, mailbox.LocalPart+"@"+domain.Name, true); err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Error: the mailbox %s and its mail are removed, but its webmail contacts and settings may still be there: %s\n"+
+		// Not ctx: deleting a lot of mail can use up its time.
+		if contacts, err = webmailAccounts(cmd, pool).Remove(context.Background(), mailbox.LocalPart+"@"+domain.Name); err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Error: the mailbox %s and its mail are removed, but not its webmail contacts and settings: %s\n"+
 				"If the address is used again, vectis asks what to do with them.\n", mailboxRemoveEmail, err)
 			os.Exit(1)
 		}
@@ -435,7 +468,8 @@ func runMailboxRemove(cmd *cobra.Command, args []string) error {
 			"message":         "Mailbox removed",
 			"mailbox":         mailboxRemoveEmail,
 			"mail_deleted":    mailDeleted,
-			"webmail_deleted": webmailDeleted,
+			"webmail_deleted": contacts.Found,
+			"webmail_pending": contacts.Later,
 		}, "", "  ")
 		fmt.Fprintln(cmd.OutOrStdout(), string(out))
 		return nil
@@ -449,8 +483,11 @@ func runMailboxRemove(cmd *cobra.Command, args []string) error {
 	default:
 		fmt.Fprintf(cmd.OutOrStdout(), "It had no mail in %s.\n", root)
 	}
-	if webmailDeleted {
+	if contacts.Found {
 		fmt.Fprintln(cmd.OutOrStdout(), "Its webmail contacts and settings are deleted.")
+	}
+	if note := contacts.Note(); note != "" {
+		fmt.Fprintln(cmd.OutOrStdout(), note)
 	}
 	return nil
 }

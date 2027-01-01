@@ -185,7 +185,7 @@ describe('DomainsPage', () => {
     await user.click(screen.getByText('Verify'))
 
     await waitFor(() => {
-      expect(screen.getByText('Domain Verification Required')).toBeInTheDocument()
+      expect(screen.getByText('Domain Verification (optional)')).toBeInTheDocument()
       expect(screen.getByText('_vectis.test.com')).toBeInTheDocument()
     })
   })

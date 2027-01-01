@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 )
@@ -28,9 +29,34 @@ const webmailResultMark = "VECTIS-RESULT "
 // webmailAccountTimeout stays below the 30 s the server has to write its answer.
 const webmailAccountTimeout = 20 * time.Second
 
-type webmailAccountRequest struct {
-	Address string `json:"address"`
-	Remove  bool   `json:"remove"`
+// maxWebmailAnswer is more than webmail_account.php returns at most. The answer is in
+// memory several times, and this container has 256 MB.
+const maxWebmailAnswer = 20 << 20
+
+// WebmailAction is what to do with the webmail data of an address.
+type WebmailAction string
+
+const (
+	WebmailLook   WebmailAction = "look"   // only report whether there is any
+	WebmailRemove WebmailAction = "remove" // delete it and end the webmail sessions
+	WebmailExport WebmailAction = "export" // return it
+)
+
+// WebmailRequest asks for one thing about the webmail data of one address.
+type WebmailRequest struct {
+	Address string        `json:"address"`
+	Action  WebmailAction `json:"action"`
+	// Before limits WebmailRemove to what was created up to then (Unix time): a later
+	// owner of the address may have signed in since the removal was ordered. 0: no limit.
+	Before int64 `json:"before,omitempty"`
+}
+
+// WebmailAccount is what the webmail has of one address: contacts, signature, settings.
+type WebmailAccount struct {
+	Found    bool            `json:"found"`
+	Off      bool            `json:"off,omitempty"`       // webmail is switched off, but its database is still there
+	TooLarge bool            `json:"too_large,omitempty"` // for WebmailExport: too much to return it
+	Data     json.RawMessage `json:"data,omitempty"`      // only for WebmailExport
 }
 
 // validWebmailAddress keeps out what can't be a mailbox. The address reaches the
@@ -41,48 +67,62 @@ func validWebmailAddress(a string) bool {
 		!strings.ContainsFunc(a, func(r rune) bool { return r <= ' ' || r == 0x7f })
 }
 
-// WebmailAccount reports whether the webmail has contacts, a signature and settings
-// of address. With remove it deletes them and ends the address's webmail sessions.
-// Without webmail on this server the answer is false.
-func (dm *DockerManager) WebmailAccount(ctx context.Context, address string, remove bool) (bool, error) {
+// WebmailAccount looks for, deletes or returns the webmail data of an address. Without
+// webmail on this server there is none.
+func (dm *DockerManager) WebmailAccount(ctx context.Context, req WebmailRequest) (WebmailAccount, error) {
+	var acc WebmailAccount
 	info, err := dm.InspectContainer(ctx, "webmail")
 	if err != nil || info.State.Status != "running" {
+		if req.Before != 0 { // a deletion that is waiting goes on waiting, whatever the reason
+			return WebmailAccount{Off: true}, nil
+		}
 		services, serr := dm.composeServices(ctx)
 		if serr != nil {
-			return false, serr
+			return acc, serr
 		}
-		if !services["webmail"] {
-			return false, nil
+		if services["webmail"] {
+			return acc, errors.New("the webmail container isn't running")
 		}
-		return false, errors.New("the webmail container isn't running")
+		acc.Off, err = dm.volumeExists(ctx, "vectis_webmail-data")
+		return acc, err
 	}
-	in, err := json.Marshal(webmailAccountRequest{Address: strings.ToLower(address), Remove: remove})
+	req.Address = strings.ToLower(req.Address)
+	in, err := json.Marshal(req)
 	if err != nil {
-		return false, err
+		return acc, err
 	}
 	// As www-data: files that root creates next to the database would lock webmail out of it.
 	cmd := exec.CommandContext(ctx, "docker", "exec", "-i", "-u", "www-data", containerName("webmail"), "php", "-r", webmailAccountScript)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(in), &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return false, fmt.Errorf("webmail account script: %w: %s", err, lastBytes(stderr.String()+stdout.String(), 500))
+		return acc, fmt.Errorf("webmail account script: %w: %s", err, lastBytes(stderr.String(), 500))
 	}
 	return webmailResult(stdout.String())
 }
 
-func webmailResult(out string) (bool, error) {
+func (dm *DockerManager) volumeExists(ctx context.Context, name string) (bool, error) {
+	out, err := exec.CommandContext(ctx, "docker", "volume", "ls", "-q").Output()
+	if err != nil {
+		return false, fmt.Errorf("docker volume ls: %w", err)
+	}
+	return slices.Contains(strings.Fields(string(out)), name), nil
+}
+
+func webmailResult(out string) (WebmailAccount, error) {
+	var acc WebmailAccount
 	_, answer, ok := strings.Cut(out, webmailResultMark)
 	if !ok {
-		return false, fmt.Errorf("webmail account script gave no answer: %s", lastBytes(out, 500))
+		return acc, errors.New("webmail account script gave no answer")
 	}
 	answer, _, _ = strings.Cut(answer, "\n")
-	var res struct {
-		Found bool `json:"found"`
+	if len(answer) > maxWebmailAnswer {
+		return acc, errors.New("webmail account script: the answer is too long")
 	}
-	if err := json.Unmarshal([]byte(answer), &res); err != nil {
-		return false, fmt.Errorf("webmail account script: %w", err)
+	if err := json.Unmarshal([]byte(answer), &acc); err != nil {
+		return acc, fmt.Errorf("webmail account script: %w", err)
 	}
-	return res.Found, nil
+	return acc, nil
 }
 
 func lastBytes(s string, n int) string {
@@ -93,39 +133,38 @@ func lastBytes(s string, n int) string {
 	return s
 }
 
-// handleWebmailAccount looks for, or deletes, what the webmail keeps about one
+// handleWebmailAccount looks for, deletes or returns what the webmail keeps about one
 // address. The api has no docker socket (ADR-017). Like a reload, it doesn't depend
 // on the state machine.
 func (s *Server) handleWebmailAccount(w http.ResponseWriter, r *http.Request) {
-	var req webmailAccountRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil || !validWebmailAddress(req.Address) {
+	var req WebmailRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil || !validWebmailAddress(req.Address) ||
+		!slices.Contains([]WebmailAction{WebmailLook, WebmailRemove, WebmailExport}, req.Action) {
 		s.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid webmail account request")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), webmailAccountTimeout)
 	defer cancel()
-	found, err := s.orch.docker.WebmailAccount(ctx, req.Address, req.Remove)
+	acc, err := s.orch.docker.WebmailAccount(ctx, req)
 	if err != nil {
-		s.logger.Error("webmail account request failed", "remove", req.Remove, "error", err)
+		s.logger.Error("webmail account request failed", "action", req.Action, "error", err)
 		s.respondError(w, http.StatusServiceUnavailable, "WEBMAIL_UNAVAILABLE", "the webmail didn't answer")
 		return
 	}
-	s.respondJSON(w, http.StatusOK, map[string]any{"state": s.orch.State(), "data": map[string]bool{"found": found}})
+	s.respondJSON(w, http.StatusOK, map[string]any{"state": s.orch.State(), "data": acc})
 }
 
 // WebmailAccount asks the orchestrator for DockerManager.WebmailAccount.
-func (c *Client) WebmailAccount(ctx context.Context, address string, remove bool) (bool, error) {
-	body, err := json.Marshal(webmailAccountRequest{Address: address, Remove: remove})
-	if err != nil {
-		return false, err
-	}
+func (c *Client) WebmailAccount(ctx context.Context, req WebmailRequest) (WebmailAccount, error) {
 	var env struct {
-		Data struct {
-			Found bool `json:"found"`
-		} `json:"data"`
+		Data WebmailAccount `json:"data"`
 	}
-	if err := c.doJSONWithBody(ctx, http.MethodPost, "/internal/webmail/account", bytes.NewReader(body), &env); err != nil {
-		return false, fmt.Errorf("webmail account: %w", err)
+	body, err := json.Marshal(req)
+	if err == nil {
+		err = c.doJSONLimit(ctx, http.MethodPost, "/internal/webmail/account", bytes.NewReader(body), &env, maxWebmailAnswer+1<<20)
 	}
-	return env.Data.Found, nil
+	if err != nil {
+		return WebmailAccount{}, fmt.Errorf("webmail account: %w", err)
+	}
+	return env.Data, nil
 }

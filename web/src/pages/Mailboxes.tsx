@@ -1,7 +1,7 @@
 import { useState, useEffect, FormEvent } from 'react'
 import { api, type ImportJob } from '../api/client.ts'
 import DomainSelect from '../components/DomainSelect.tsx'
-import OldMailChoice, { isOldMail } from '../components/OldMailChoice.tsx'
+import OldMailChoice, { oldMailOf, type OldMail } from '../components/OldMailChoice.tsx'
 import { extractError } from '../lib/errors.ts'
 
 interface Domain { id: string; name: string }
@@ -23,7 +23,7 @@ export default function MailboxesPage() {
   const [resetTarget, setResetTarget] = useState<{ id: string; email: string } | null>(null)
   const [resetPassword, setResetPassword] = useState('')
   const [resetPasswordError, setResetPasswordError] = useState('')
-  const [oldMailAt, setOldMailAt] = useState('')
+  const [oldMail, setOldMail] = useState<OldMail | null>(null)
   const [copied, setCopied] = useState('')
   const [impersonation, setImpersonation] = useState<{ username: string; password: string; imap_host: string; imap_port: number; expires_at: string } | null>(null)
   const [importTarget, setImportTarget] = useState<{ id: string; email: string } | null>(null)
@@ -101,13 +101,15 @@ export default function MailboxesPage() {
         selectedDomain, form.local_part, form.password,
         form.display_name || undefined, parseInt(form.quota_mb) || undefined, existing
       )
-      setOldMailAt('')
+      setOldMail(null)
       setForm({ local_part: '', password: '', display_name: '', quota_mb: '1024' })
       setShowAdd(false)
       setSuccess(`Mailbox ${created.local_part}@${domainName} created`)
       api.listMailboxes(selectedDomain).then(setMailboxes)
     } catch (err: unknown) {
-      if (isOldMail(err)) { setOldMailAt(newAddress); return }
+      const old = oldMailOf(err, newAddress)
+      setOldMail(old)
+      if (old) return
       setError(extractError(err, 'Failed to create mailbox'))
     }
   }
@@ -274,8 +276,8 @@ export default function MailboxesPage() {
               <label>Quota (MB)</label>
               <input type="number" value={form.quota_mb} onChange={e => setForm({ ...form, quota_mb: e.target.value })} />
             </div>
-            {oldMailAt === newAddress
-              ? <OldMailChoice address={newAddress} onChoose={handleAdd} onCancel={() => setOldMailAt('')} />
+            {oldMail?.address === newAddress
+              ? <OldMailChoice oldMail={oldMail} onChoose={handleAdd} onCancel={() => setOldMail(null)} />
               : <button className="btn" type="submit">Create Mailbox</button>}
           </form>
         </div>

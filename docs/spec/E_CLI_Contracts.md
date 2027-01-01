@@ -530,7 +530,7 @@ Gives an admin a new random password, for when nobody can sign in or receive a r
 | **Output** | Removal confirmation, and whether mail was deleted |
 | **Side effects** | Deletes the mailbox from Postgres, then its mail and filter rules from the `vectis_mail-data` volume, then its webmail contacts and settings (through the orchestrator). `--keep-mail` leaves all of that |
 | **Exit code 0** | Mailbox removed |
-| **Exit code 1** | Error (domain/mailbox not found, `--confirm` omitted, the folder with the mail could not be found, in which case nothing is removed, or the mailbox is removed but its mail could not be deleted; the message names the folder; the same if the webmail doesn't answer) |
+| **Exit code 1** | Error (domain/mailbox not found, `--confirm` omitted, the folder with the mail could not be found, in which case nothing is removed, or the mailbox is removed but its mail could not be deleted; the message names the folder). A webmail that can't be reached is no error: its contacts and settings are deleted as soon as it can, and the output says so |
 | **Exit code 2** | `--email` missing or malformed |
 
 ---

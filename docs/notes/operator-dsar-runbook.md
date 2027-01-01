@@ -38,8 +38,15 @@ manual tarball/`psql` assembly.
 ### Export (GDPR Art. 15)
 
 Produces a single `.zip`: the subject's full messages as raw `.eml` under
-`messages/`, plus `account.json` (the Art. 15 metadata record — mailbox
-identity, message metadata, aliases, and a processing disclosure).
+`messages/`, `account.json` (the Art. 15 metadata record — mailbox
+identity, message metadata, aliases, and a processing disclosure), and
+`webmail.json` if the subject has used the webmail: contacts (also deleted ones
+the webmail still has), contact groups, collected addresses, signatures, saved
+replies and settings. If the webmail doesn't answer, there is no export: try
+again in a minute. If webmail is switched off, the export says in `account.json`
+that older webmail data may exist. More than 16 MB of webmail data (usually
+pictures of contacts) is not included; `account.json` says so too, and the
+contacts can be exported in the webmail itself.
 
 ```bash
 # CLI — run INSIDE the api container (it has both the DB host and the
@@ -66,8 +73,8 @@ legal advice specifically calls for it.)
 ### Erasure (GDPR Art. 17)
 
 Hard-deletes the live **mailbox, its on-disk mail and mail filter rules,
-message metadata and aliases** in one operation, then records an
-`erasure_tombstone`.
+its webmail contacts and settings, message metadata and aliases** in one
+operation, then records an `erasure_tombstone`.
 
 ```bash
 docker exec vectis-api vectis dsar erase \
@@ -97,6 +104,9 @@ Key behaviours, all visible in the `dsar.erase` audit entry:
   belongs to its new owner and stays, with its mail. So do messages that others
   send to the address after the erasure, in the message log. After a restore to a
   time before the new mailbox existed, the mail in its folder is removed as well.
+- **Webmail that can't be reached doesn't stop the erasure.** The answer then has
+  `webmail_pending: true`, and the webmail contacts and settings are deleted as
+  soon as the webmail runs again. The API log says so.
 - **Audit + billing retained** under Art. 17(3) — the erasure does not
   touch the audit trail or billing records. Document this in your response.
 - **Backups are never edited** (ICO "beyond use + overwrite on schedule")
@@ -123,6 +133,7 @@ operator's Vectis install holds:
 |---|---|---|
 | `mailboxes` row | local part, display name, quota, created/updated timestamps, active flag | Account metadata |
 | Maildir tree on disk | Every received email currently in the mailbox (Inbox, Sent, Trash, custom folders) including bodies, attachments, full headers | Communication content + correspondents' addresses |
+| Webmail database (volume `vectis_webmail-data`) | Contacts, contact groups, collected addresses, signatures, saved replies, webmail settings, time of the last sign-in | Other people's names and addresses, account metadata |
 | `messages` rows | Every sent + received message's envelope metadata (sender, recipients, subject, size, status, spam score, queue id, selected headers) | Communication metadata; recipient addresses |
 | `email_events` rows (Pro engagement tracking) | Open + click events tied to messages this mailbox sent; per event: user agent, IP address, click target URL | Behavioural tracking — narrowest privacy bucket |
 | `abuse_events` rows | Abuse-detection events involving this mailbox (rate spikes, anomalies, manual or auto suspensions) | Account history; may be requested for fairness |
@@ -330,6 +341,13 @@ SQL
 
 If your install rotates audit logs externally (Loki, S3), include
 that source too — see Step 5.
+
+### 3g — Webmail contacts and settings
+
+Only if the data subject has used the webmail. They can export their contacts
+themselves as a vCard file (webmail → Contacts → Export), and see signatures and
+settings under Settings. The webmail's database is in the `vectis_webmail-data`
+volume if you have to do it for them.
 
 ---
 

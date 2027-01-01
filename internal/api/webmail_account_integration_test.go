@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Veltara-Works/vectis/internal/api"
 )
@@ -39,14 +41,18 @@ func (f *fakeWebmail) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.Unlock()
 	var req struct {
 		Address string `json:"address"`
-		Remove  bool   `json:"remove"`
+		Action  string `json:"action"`
 	}
 	if r.URL.Path != "/internal/webmail/account" || json.NewDecoder(r.Body).Decode(&req) != nil || f.down {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	fmt.Fprintf(w, `{"data":{"found":%v}}`, f.accounts[req.Address])
-	if req.Remove {
+	found, more := f.accounts[req.Address], ""
+	if req.Action == "export" && found {
+		more = `,"data":{"accounts":[{"contacts":[{"name":"Ann"}]}]}`
+	}
+	fmt.Fprintf(w, `{"data":{"found":%v%s}}`, found, more)
+	if req.Action == "remove" {
 		delete(f.accounts, req.Address)
 	}
 }
@@ -98,8 +104,8 @@ func TestWebmailDataFollowsTheMailbox(t *testing.T) {
 		t.Fatalf("delete before create: got %d, webmail data there: %v", status, webmail.has(bob))
 	}
 
-	// A webmail that doesn't answer: the deletion goes through and says so, and nobody
-	// gets a mailbox with somebody else's contacts.
+	// A webmail that doesn't answer: the deletion goes through and says what is still to
+	// come, and nobody gets a mailbox with somebody else's contacts.
 	webmail.set(bob, true, true)
 	if data := remove(got["id"]); data["warning"] == nil {
 		t.Error("delete without an answer from the webmail: no warning")
@@ -111,5 +117,60 @@ func TestWebmailDataFollowsTheMailbox(t *testing.T) {
 	}
 	if status, _ := create(`,"existing_mail":"keep"`); status != 201 {
 		t.Errorf("keep without an answer: got %d, want 201", status)
+	}
+}
+
+// What the webmail couldn't delete at first is deleted as soon as it answers.
+func TestWebmailDataIsDeletedLater(t *testing.T) {
+	webmail := &fakeWebmail{accounts: map[string]bool{}}
+	orch := httptest.NewServer(webmail)
+	t.Cleanup(orch.Close)
+	env := setupTestEnv(t, func(c *api.Config) { c.OrchestratorURL, c.OrchestratorToken = orch.URL, "tok" })
+	domainID, domain := seedDomain(t, env)
+	_, _, data := env.call(t, http.MethodPost, "/api/v1/mailboxes", fmt.Sprintf(`{"domain_id":%q,"local_part":"bob","password":"long-enough-pw"}`, domainID))
+	bob := "bob@" + domain
+	webmail.set(bob, true, true)
+	resp := env.doRequestWithHeader(t, http.MethodDelete, fmt.Sprintf("/api/v1/mailboxes/%s", data["id"]), "", "X-Confirm-Delete", "true")
+	if body := parseBody(t, resp); resp.StatusCode != 200 || !strings.Contains(fmt.Sprint(body), "as soon as it does") {
+		t.Errorf("delete: got %d %v", resp.StatusCode, body)
+	}
+	webmail.set(bob, true, false)
+	env.server.StartWebmailPurger()
+	t.Cleanup(env.server.StopWebmailPurger)
+	for i := 0; webmail.has(bob) && i < 100; i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if webmail.has(bob) {
+		t.Error("the webmail data is still there")
+	}
+}
+
+// An identity provider can't be asked what to do with old webmail data, so it gets a refusal.
+func TestWebmailDataAndSCIM(t *testing.T) {
+	webmail := &fakeWebmail{accounts: map[string]bool{}}
+	orch := httptest.NewServer(webmail)
+	t.Cleanup(orch.Close)
+	env := setupTestEnv(t, func(c *api.Config) { c.OrchestratorURL, c.OrchestratorToken = orch.URL, "tok" })
+	mock := activateLicenseWithFeatures(t, env, "scim", "basic_mail")
+	defer mock.Close()
+	defer deactivateLicense(t, env)
+	_, domain := seedDomain(t, env)
+	token, _ := insertSCIMToken(t, env, true, nil)
+	bob := "bob@" + domain
+	for _, tc := range []struct {
+		name        string
+		there, down bool
+		want        int
+	}{
+		{"old webmail data", true, false, http.StatusConflict},
+		{"no answer", true, true, http.StatusServiceUnavailable},
+		{"nothing old", false, false, http.StatusCreated},
+	} {
+		webmail.set(bob, tc.there, tc.down)
+		// In capitals: the webmail is asked for the address as it is stored.
+		resp := scimReq(t, env, http.MethodPost, "/scim/v2/Users", token, fmt.Sprintf(`{"schemas":[%q],"userName":%q,"active":true}`, scimUserSchema, "Bob@"+domain))
+		if body := parseBody(t, resp); resp.StatusCode != tc.want {
+			t.Errorf("%s: got %d %v, want %d", tc.name, resp.StatusCode, body, tc.want)
+		}
 	}
 }

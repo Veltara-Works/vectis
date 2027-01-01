@@ -2,7 +2,7 @@ import { useState, useEffect, FormEvent } from 'react'
 import { api, type DNSRecord } from '../api/client.ts'
 import BackupNotice from '../components/BackupNotice.tsx'
 import DnsRecordTable from '../components/DnsRecordTable.tsx'
-import OldMailChoice, { isOldMail } from '../components/OldMailChoice.tsx'
+import OldMailChoice, { oldMailOf, type OldMail } from '../components/OldMailChoice.tsx'
 import { extractError } from '../lib/errors.ts'
 
 interface Domain {
@@ -54,7 +54,7 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
   const [mbForm, setMbForm] = useState({ local_part: '', password: '', display_name: '', quota_mb: '1024' })
   const [showPassword, setShowPassword] = useState(false)
   const [passwordError, setPasswordError] = useState('')
-  const [oldMailAt, setOldMailAt] = useState('')
+  const [oldMail, setOldMail] = useState<OldMail | null>(null)
   const [copied, setCopied] = useState('')
 
   // Step 5 — deliverability
@@ -200,13 +200,15 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
         activeDomain.id, mbForm.local_part, mbForm.password,
         mbForm.display_name || undefined, parseInt(mbForm.quota_mb) || undefined, existing
       )
-      setOldMailAt('')
+      setOldMail(null)
       setSuccess(`Mailbox ${created.local_part}@${activeDomain.name} created`)
       const mbs = await api.listMailboxes(activeDomain.id)
       setMailboxes(mbs || [])
       setStep(5)
     } catch (err: unknown) {
-      if (isOldMail(err)) { setOldMailAt(newAddress); return }
+      const old = oldMailOf(err, newAddress)
+      setOldMail(old)
+      if (old) return
       setError(extractError(err, 'Failed to create mailbox'))
     }
   }
@@ -447,8 +449,8 @@ export default function SetupWizard({ webmailURL }: { webmailURL?: string }) {
               <label>Quota (MB)</label>
               <input type="number" value={mbForm.quota_mb} onChange={e => setMbForm({ ...mbForm, quota_mb: e.target.value })} />
             </div>
-            {oldMailAt === newAddress
-              ? <OldMailChoice address={newAddress} onChoose={handleCreateMailbox} onCancel={() => setOldMailAt('')} />
+            {oldMail?.address === newAddress
+              ? <OldMailChoice oldMail={oldMail} onChoose={handleCreateMailbox} onCancel={() => setOldMail(null)} />
               : <button className="btn" type="submit">Create Mailbox</button>}
           </form>
         </div>

@@ -166,7 +166,7 @@ Spam-list field-level extensions to `PATCH /domains/{domainID}` (`spam_threshold
 | POST | /api/v1/mailboxes | Create mailbox (Argon2id password hash). 409 `ALIAS_EXISTS` if an active alias with the same address would take its mail; the same when PATCH switches a mailbox on again. 409 `OLD_MAIL_EXISTS` if an earlier mailbox with this address left mail, filter rules, or webmail contacts and settings: send `existing_mail` as `delete` or `keep`. 503 `WEBMAIL_UNAVAILABLE` if the webmail doesn't answer and `existing_mail` isn't `keep` | session |
 | GET | /api/v1/mailboxes/{mailboxID} | Get mailbox details | session |
 | PATCH | /api/v1/mailboxes/{mailboxID} | Update mailbox (quota / password / display / active). Passwords have 8 to 128 characters, as when creating one (400 `WEAK_PASSWORD`) | session |
-| DELETE | /api/v1/mailboxes/{mailboxID} | Delete mailbox with its mail, filter rules, and webmail contacts and settings (`X-Confirm-Delete: true`). `warning` in the answer if the webmail didn't answer | session |
+| DELETE | /api/v1/mailboxes/{mailboxID} | Delete mailbox with its mail, filter rules, and webmail contacts and settings (`X-Confirm-Delete: true`). `warning` in the answer if the webmail can't be reached: its part is then deleted as soon as it can | session |
 | GET | /api/v1/mailboxes/{mailboxID}/sieve | List Sieve scripts for mailbox | session |
 | GET | /api/v1/mailboxes/{mailboxID}/sieve/{scriptName} | Get one Sieve script | session |
 | PUT | /api/v1/mailboxes/{mailboxID}/sieve | Upsert Sieve script | session |
@@ -467,6 +467,16 @@ The admin UI bundle is served from the same Go binary:
 | GET | /* (non-API) | SPA fallback to `index.html` | none |
 
 Non-`/api/`, non-`/assets/` routes that don't match a file fall back to `index.html` (SPA routing). API 404s return JSON: `{"error":{"code":"NOT_FOUND","message":"Endpoint not found"}}`.
+
+---
+
+## A.20a Data subject requests (Enterprise, `dsar` entitlement)
+
+| Method | Path | Description | Auth |
+|--------|------|-------------|------|
+| GET | /api/v1/admin/dsar/export?subject= | Zip with the subject's mail, `account.json`, and `webmail.json` if there are webmail contacts or settings. 503 `WEBMAIL_UNAVAILABLE`, and no zip, if the webmail doesn't answer | super_admin |
+| POST | /api/v1/admin/dsar/erase | Erase the subject's mailbox, mail, webmail contacts and settings, message metadata and aliases (`{ subject, confirm: true }`). `webmail_pending: true` in the answer: the webmail can't be reached, and its part is deleted as soon as it can | super_admin |
+| GET | /api/v1/admin/dsar/erasures | List recorded erasures | super_admin |
 
 ---
 

@@ -26,9 +26,7 @@ func (s *Server) dsarService() *dsar.Service {
 		dsar.MailRootFromLocation(mailLoc),
 		s.logger.With("component", "dsar"),
 	)
-	svc.RemoveWebmail = func(ctx context.Context, address string) (bool, error) {
-		return s.webmailAccount(ctx, address, true)
-	}
+	svc.Webmail = s.webmail
 	return svc
 }
 
@@ -61,7 +59,15 @@ func (s *Server) handleDSARExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+filename+"\"")
 
-	if _, err := svc.Export(r.Context(), subject, &adminID, w); err != nil {
+	if _, err := svc.Export(r.Context(), subject, &adminID, w); errors.Is(err, dsar.ErrWebmailUnavailable) {
+		// Nothing is written yet.
+		s.logger.Error("dsar export: webmail data can't be read", "error", err)
+		w.Header().Del("Content-Disposition")
+		w.Header().Set("Content-Type", "application/json")
+		respondError(w, r, http.StatusServiceUnavailable, "WEBMAIL_UNAVAILABLE",
+			"The webmail doesn't answer at the moment, so the export would lack the webmail contacts and settings. Try again in a minute.")
+		return
+	} else if err != nil {
 		// Headers (200) are already committed once streaming starts; we can only
 		// log. The truncated zip is the client's signal that the export failed.
 		s.logger.Error("dsar export failed mid-stream", "subject", subject, "error", err)

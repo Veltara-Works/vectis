@@ -37,32 +37,51 @@ const (
 // rules: if there is any, the caller has to say what happens to it. On false, the answer has been written.
 // Call it last before creating the mailbox, because it may delete.
 func (s *Server) oldMailDecided(w http.ResponseWriter, r *http.Request, domain *repository.Domain, localPart, decision string) bool {
-	switch decision {
-	case existingMailKeep:
-		return true
-	case "", existingMailDelete:
-	default:
-		respondError(w, r, http.StatusBadRequest, "INVALID_EXISTING_MAIL", `existing_mail must be "keep" or "delete"`)
+	address := localPart + "@" + domain.Name
+	failed := func(err error) bool {
+		s.logger.Error("look for the data of an earlier mailbox failed", "error", err)
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to check for the data of an earlier mailbox")
 		return false
 	}
-	address := localPart + "@" + domain.Name
-	stored, err := s.webmailAccount(r.Context(), address, decision == existingMailDelete)
-	if err != nil {
+	unavailable := func(err error) bool {
 		s.logger.Error("look for webmail data of an earlier mailbox failed", "error", err)
 		respondError(w, r, http.StatusServiceUnavailable, "WEBMAIL_UNAVAILABLE", webmailUnavailableMsg(address)+
 			" Try again in a minute, or send existing_mail: \"keep\" if the address stays with the same person.")
 		return false
 	}
-	if decision == existingMailDelete { // also empty folders: their names can say something
-		stored = false
-		_, err = maildir.Remove(mailRoot, domain.Name, localPart)
-	} else if !stored {
-		stored, err = maildir.HasStored(mailRoot, domain.Name, localPart)
-	}
-	if err != nil {
-		s.logger.Error("look for the mail of an earlier mailbox failed", "error", err)
-		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to check for the mail of an earlier mailbox")
+	switch decision {
+	case existingMailKeep:
+		if err := s.webmail.Keep(r.Context(), address); err != nil {
+			return failed(err)
+		}
+		return true
+	case existingMailDelete:
+		removal, err := s.webmail.Remove(r.Context(), address)
+		if err != nil {
+			return failed(err)
+		}
+		// Webmail that is switched off can't show the data to anybody, and it goes before it can.
+		if removal.Later && !removal.Off {
+			return unavailable(removal.Cause)
+		}
+		// Also empty folders: their names can say something.
+		if _, err := maildir.Remove(mailRoot, domain.Name, localPart); err != nil {
+			return failed(err)
+		}
+		return true
+	case "":
+	default:
+		respondError(w, r, http.StatusBadRequest, "INVALID_EXISTING_MAIL", `existing_mail must be "keep" or "delete"`)
 		return false
+	}
+	stored, err := maildir.HasStored(mailRoot, domain.Name, localPart)
+	if err != nil {
+		return failed(err)
+	}
+	if !stored {
+		if stored, err = s.webmail.Left(r.Context(), address); err != nil {
+			return unavailable(err)
+		}
 	}
 	if stored {
 		respondError(w, r, http.StatusConflict, "OLD_MAIL_EXISTS", oldMailMsg(address)+
@@ -77,19 +96,39 @@ func oldMailMsg(address string) string {
 }
 
 func webmailUnavailableMsg(address string) string {
-	return fmt.Sprintf("The webmail didn't answer, so it isn't certain whether it still has contacts and settings from an earlier mailbox %s.", address)
+	return fmt.Sprintf("The webmail doesn't answer at the moment, so it isn't certain whether it still has contacts and settings from an earlier mailbox %s.", address)
 }
 
-// webmailAccount reports whether the webmail has contacts, a signature and settings
-// of address, and deletes them with remove. They are in the webmail's own database,
-// which only the orchestrator can get at.
-func (s *Server) webmailAccount(ctx context.Context, address string, remove bool) (bool, error) {
-	if s.orchClient == nil {
-		return false, nil
+// webmailPurgeInterval is how often the list of webmail data to delete is worked off.
+// Short, so that nobody can use data of an earlier mailbox after webmail is switched on again.
+const webmailPurgeInterval = 10 * time.Second
+
+// StartWebmailPurger deletes the webmail data that couldn't be deleted together with
+// its mailbox, as soon as the webmail can be reached.
+func (s *Server) StartWebmailPurger() {
+	ctx, cancel := context.WithCancel(context.Background())
+	s.stopWebmailPurger = cancel
+	go func() {
+		tick := time.NewTicker(webmailPurgeInterval)
+		defer tick.Stop()
+		for {
+			if err := s.webmail.RunList(ctx, s.logger); err != nil && ctx.Err() == nil {
+				s.logger.Error("work off the list of webmail data to delete failed", "error", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+}
+
+// StopWebmailPurger stops the background job if it is running.
+func (s *Server) StopWebmailPurger() {
+	if s.stopWebmailPurger != nil {
+		s.stopWebmailPurger()
 	}
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
-	return s.orchClient.WebmailAccount(ctx, address, remove)
 }
 
 func mailboxWithoutMailMsg(address string) string {
