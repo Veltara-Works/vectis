@@ -245,11 +245,11 @@ func TestDSARExportDownload(t *testing.T) {
 	}
 }
 
-// Deleting a lot of mail can take longer than the server gives other answers, and it is
-// finished even if the caller hangs up.
-func TestSlowMailboxDelete(t *testing.T) {
+// Deleting a lot of mail takes longer than the server's WriteTimeout. The caller still
+// gets an answer, and if they hang up, the work is finished all the same.
+func TestSlowMailDelete(t *testing.T) {
 	const writeTimeout = 300 * time.Millisecond
-	started := make(chan struct{}, 4)
+	started := make(chan struct{}, 8)
 	orch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Action string }
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -266,16 +266,15 @@ func TestSlowMailboxDelete(t *testing.T) {
 	srv.Config.WriteTimeout = writeTimeout
 	srv.Start()
 	t.Cleanup(srv.Close)
-	for _, hangUp := range []bool{false, true} {
-		var id string
-		if err := env.pool.QueryRow(context.Background(), `INSERT INTO mailboxes (id, domain_id, local_part, password_hash) VALUES (gen_random_uuid(), $1, 'bob', 'x') RETURNING id`, domainID).Scan(&id); err != nil {
-			t.Fatal(err)
-		}
+
+	call := func(what string, hangUp bool, method, path, body string, wantStatus int, logged string, args ...any) {
+		t.Helper()
 		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 		if hangUp {
 			go func() { <-started; cancel() }()
 		}
-		req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, srv.URL+"/api/v1/mailboxes/"+id, nil)
+		req, _ := http.NewRequestWithContext(ctx, method, srv.URL+"/api/v1/mailboxes"+path, strings.NewReader(body))
 		req.AddCookie(&http.Cookie{Name: "vectis_session", Value: env.cookie})
 		req.Header.Set("X-Confirm-Delete", "true")
 		req.Header.Set("Content-Type", "application/json")
@@ -284,19 +283,32 @@ func TestSlowMailboxDelete(t *testing.T) {
 			resp.Body.Close()
 		}
 		if !hangUp {
-			<-started
-			if err != nil || resp.StatusCode != 200 {
-				t.Errorf("slow delete: got %v %v, want an answer", resp, err)
+			if err != nil || resp.StatusCode != wantStatus {
+				t.Errorf("slow %s: got %v %v, want an answer", what, resp, err)
+				return
 			}
+			<-started
 		}
-		cancel()
-		logged := 0
-		for i := 0; i < 100 && logged == 0; i++ {
-			_ = env.pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_log WHERE action = 'mailbox.delete' AND resource_id = $1 AND (details->>'webmail_removed')::boolean`, id).Scan(&logged)
+		n := 0
+		for i := 0; i < 100 && n == 0; i++ {
+			_ = env.pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_log WHERE `+logged, args...).Scan(&n)
 			time.Sleep(20 * time.Millisecond)
 		}
-		if logged != 1 {
-			t.Errorf("hang up %v: the deletion isn't in the audit log", hangUp)
+		if n != 1 {
+			t.Errorf("%s, hang up %v: not finished, or not in the audit log", what, hangUp)
 		}
+	}
+	for _, hangUp := range []bool{false, true} {
+		var id string
+		if err := env.pool.QueryRow(context.Background(), `INSERT INTO mailboxes (id, domain_id, local_part, password_hash) VALUES (gen_random_uuid(), $1, 'bob', 'x') RETURNING id`, domainID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		call("delete", hangUp, http.MethodDelete, "/"+id, "", 200,
+			`action = 'mailbox.delete' AND resource_id = $1 AND (details->>'webmail_removed')::boolean`, id)
+
+		name := fmt.Sprintf("slow-%v", hangUp)
+		call("create", hangUp, http.MethodPost, "",
+			fmt.Sprintf(`{"domain_id":%q,"local_part":%q,"password":"Long-Enough-Pass-2027!","existing_mail":"delete"}`, domainID, name), 201,
+			`action = 'mailbox.create' AND details->>'local_part' = $1`, name)
 	}
 }

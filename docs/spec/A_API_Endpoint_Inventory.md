@@ -372,7 +372,7 @@ Behaviour at the gate:
 | Method | Endpoint | Purpose | Auth |
 |--------|----------|---------|------|
 | POST | /api/v1/orchestrator/plan | Generate update plan (read-only) | super |
-| POST | /api/v1/orchestrator/apply | Execute the stored plan | super |
+| POST | /api/v1/orchestrator/apply | Execute the stored plan. 409 `NO_PLAN` if there is none, or if it has no changes | super |
 | POST | /api/v1/orchestrator/rollback | Start rolling back the last update; the status endpoint shows the result. 409 `DATABASE_RESTORE` if the update changed the structure of the database, so that the database has to go back too: the message says to when and what gets lost, and `{"restore_database": true}` agrees to it. 409 `ROLLBACK_NOT_POSSIBLE` if there is no update to roll back, or while another operation runs | super |
 | GET | /api/v1/orchestrator/status | Current orchestrator state machine state | super |
 | GET | /api/v1/orchestrator/history | Past Apply / Rollback operations | super |

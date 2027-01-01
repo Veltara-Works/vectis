@@ -63,7 +63,8 @@ curl -fsS -H "X-API-Key: $ADMIN_KEY" \
 ```
 
 The subject's mail filter rules are in `filters/` (Sieve scripts, plain text);
-`mail_filters.active` in `account.json` names the one in use.
+`mail_filters.active` in `account.json` names the one in use. It is empty if none is
+in use, or if the mailbox was set up by hand to use a file outside its own rules.
 
 Engagement tracking events are **excluded by design** — the IP/user-agent
 rows in `email_events` are the *recipients'* personal data, not the

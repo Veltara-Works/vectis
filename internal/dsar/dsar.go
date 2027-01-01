@@ -454,12 +454,14 @@ func (s *Service) addMaildir(zw *zip.Writer, maildir string) (files int, bytes i
 // addFilters writes the subject's mail filter rules into the zip under filters/, and
 // returns how many there are and the name of the one in use. userDir is the folder
 // with the Maildir; Dovecot keeps the rules next to it in sieve/, and the link
-// .dovecot.sieve points to the one in use.
+// .dovecot.sieve points to the one in use. active is empty if none is in use, or if the
+// link leads to a file that isn't among the subject's rules and so isn't in the zip.
 func addFilters(zw *zip.Writer, userDir string) (files int, active string, err error) {
 	entries, err := os.ReadDir(filepath.Join(userDir, "sieve"))
 	if err != nil && !os.IsNotExist(err) {
 		return 0, "", fmt.Errorf("read mail filter rules: %w", err)
 	}
+	added := map[string]bool{}
 	add := func(name, zipAs string) error {
 		f, err := os.Open(filepath.Join(userDir, name))
 		if os.IsNotExist(err) {
@@ -473,6 +475,7 @@ func addFilters(zw *zip.Writer, userDir string) (files int, active string, err e
 			return err
 		}
 		files++
+		added[zipAs] = true
 		return nil
 	}
 	for _, e := range entries {
@@ -491,13 +494,24 @@ func addFilters(zw *zip.Writer, userDir string) (files int, active string, err e
 	case err != nil:
 		return files, "", fmt.Errorf("read mail filter rules: %w", err)
 	case info.Mode().IsRegular(): // written by hand, not by a mail program
-		return files, "dovecot.sieve", add(inUse, "dovecot.sieve")
+		// In a folder of its own, because sieve/ can have a dovecot.sieve too.
+		const zipAs = "in-use/dovecot.sieve"
+		if err := add(inUse, zipAs); err != nil {
+			return files, "", err
+		}
+		return files, zipAs, nil
+	case info.Mode()&os.ModeSymlink == 0:
+		return files, "", nil
 	}
 	target, err := os.Readlink(filepath.Join(userDir, inUse))
 	if err != nil {
 		return files, "", fmt.Errorf("read mail filter rules: %w", err)
 	}
-	return files, zipName(filepath.Base(target)), nil
+	active = zipName(filepath.Base(target))
+	if filepath.Base(filepath.Dir(target)) != "sieve" || !added[active] {
+		active = ""
+	}
+	return files, active, nil
 }
 
 // mailFile identifies a message whatever its name is: Dovecot moves and copies

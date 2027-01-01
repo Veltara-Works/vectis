@@ -262,7 +262,7 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if plan := s.orch.CurrentPlan(); plan == nil || plan.IsEmpty() {
-		s.respondError(w, http.StatusBadRequest, "NO_PLAN", "No plan available; run POST /internal/plan first")
+		s.respondError(w, http.StatusBadRequest, CodeNoPlan, "No plan available; run POST /internal/plan first")
 		return
 	}
 
@@ -285,6 +285,9 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 }
+
+// CodeNoPlan refuses to apply when there is no plan, or nothing to do in it.
+const CodeNoPlan = "NO_PLAN"
 
 // CodeDatabaseRestore refuses a rollback that would also put the database back, as
 // long as the request doesn't agree to that.

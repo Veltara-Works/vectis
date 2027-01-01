@@ -211,6 +211,11 @@ func (s *Server) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to hash password")
 		return
 	}
+	if req.ExistingMail == existingMailDelete {
+		// Once mail is deleted, the mailbox is also created, even if the caller hangs up.
+		slowAnswer(w)
+		r = r.WithContext(context.WithoutCancel(r.Context()))
+	}
 	if !s.oldMailDecided(w, r, domain, req.LocalPart, req.ExistingMail) {
 		return
 	}

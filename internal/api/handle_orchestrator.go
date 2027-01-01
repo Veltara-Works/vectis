@@ -50,6 +50,12 @@ func (s *Server) handleOrchestratorApply(w http.ResponseWriter, r *http.Request)
 	defer cancel()
 
 	result, err := s.orchClient.Apply(ctx, force)
+	var refused *orchestrator.APIError
+	if errors.As(err, &refused) && refused.Code == orchestrator.CodeNoPlan {
+		respondError(w, r, http.StatusConflict, orchestrator.CodeNoPlan,
+			"There is nothing to install: no update is planned, or the plan has no changes. Plan the update first.")
+		return
+	}
 	if err != nil {
 		s.logger.Error("orchestrator apply failed", "error", err)
 		respondError(w, r, http.StatusBadGateway, "ORCHESTRATOR_ERROR", "Failed to apply update")

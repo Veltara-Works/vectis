@@ -169,5 +169,24 @@ func TestAddFilters(t *testing.T) {
 	check("two scripts", []string{"filters/a.sieve", "filters/b.sieve"}, "b.sieve")
 	os.Remove(link)
 	write(".dovecot.sieve")
-	check("a file instead of the link", []string{"filters/a.sieve", "filters/b.sieve", "filters/dovecot.sieve"}, "dovecot.sieve")
+	write("sieve/dovecot.sieve")
+	all := []string{"filters/a.sieve", "filters/b.sieve", "filters/dovecot.sieve"}
+	check("a file instead of the link", append(slices.Clone(all), "filters/in-use/dovecot.sieve"), "in-use/dovecot.sieve")
+	for _, target := range []string{"/etc/other.sieve", "sieve/gone.sieve", "/other/a.sieve"} {
+		os.Remove(link)
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		check("link to "+target, all, "")
+	}
+	os.Remove(link)
+	if err := os.Symlink("/var/mail/example.com/bob/sieve/a.sieve", link); err != nil {
+		t.Fatal(err)
+	}
+	check("link with the whole path", all, "a.sieve")
+	os.Remove(link)
+	if err := os.Mkdir(link, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check("a folder instead of the link", all, "")
 }

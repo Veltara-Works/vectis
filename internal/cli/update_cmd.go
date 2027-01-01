@@ -210,7 +210,7 @@ func startApply(ctx context.Context, client *orchestrator.Client, force bool, sh
 	if !force {
 		result, err := client.Apply(ctx, false)
 		var refused *orchestrator.APIError
-		if !errors.As(err, &refused) || refused.Code != "NO_PLAN" {
+		if !errors.As(err, &refused) || refused.Code != orchestrator.CodeNoPlan {
 			return result, err
 		}
 	}
@@ -522,11 +522,16 @@ func runUpdateSelf(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), "Self-updating CLI binary and force-recreating orchestrator + API containers...")
 	}
 
+	warned := false
 	refuseIfBusy := func() {
 		if updateSelfForce {
 			return
 		}
-		reason := orchestratorBusy(cmd)
+		reason, err := orchestratorBusy(cmd)
+		if err != nil && !warned {
+			warned = true
+			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: couldn't ask the orchestrator whether an update is running (%v). Going on, because this command also repairs an orchestrator that doesn't answer.\n", err)
+		}
 		if reason == "" {
 			return
 		}
@@ -656,26 +661,27 @@ func runUpdateSelf(cmd *cobra.Command, args []string) error {
 }
 
 // orchestratorBusy says what the orchestrator is doing if it must not be interrupted.
-// An orchestrator that doesn't answer isn't busy: update self is there to repair it.
-func orchestratorBusy(cmd *cobra.Command) string {
+// An orchestrator that doesn't answer isn't busy, because update self is there to repair
+// it, but err says that nobody knows.
+func orchestratorBusy(cmd *cobra.Command) (reason string, err error) {
 	client, err := newOrchestratorClient(cmd)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	st, err := client.Status(ctx)
 	if err != nil {
-		return ""
+		return "", err
 	}
-	return busyReason(st, time.Now())
+	return busyReason(st, time.Now()), nil
 }
 
 func busyReason(st *orchestrator.StatusResult, now time.Time) string {
 	switch orchestrator.State(st.State) {
 	case "", orchestrator.StateIdle, orchestrator.StateFailed, orchestrator.StateCompleted:
 		if st.SelfUpgradeUntil != nil && now.Before(*st.SelfUpgradeUntil) {
-			return "An update is just finishing: the orchestrator is about to replace itself"
+			return "An update is just finishing, which takes up to a minute: the orchestrator replaces itself"
 		}
 		return ""
 	case orchestrator.StateRollingBack:

@@ -134,14 +134,15 @@ export default function UpdatesPage() {
     }
   }, [rollback, status])
 
+  const isEmpty = (p: PlanResult) => !p.changes?.length && !p.migrations_up
+
   const handlePlan = async () => {
     setPlanning(true)
     setError(''); setSuccess(''); setPlan(null); setApplyResult(null)
     try {
       const result = await api.orchestratorPlan()
       setPlan(result)
-      const noChanges = !result.changes || result.changes.length === 0
-      setSuccess(noChanges
+      setSuccess(isEmpty(result)
         ? 'Plan generated — no changes needed, all services are up to date.'
         : 'Plan generated successfully. Review the changes below, then click Apply Update to proceed.')
       loadStatus()
@@ -252,7 +253,7 @@ export default function UpdatesPage() {
           <button className="btn" onClick={handlePlan} disabled={planning || applying || rollback !== 'idle'}>
             {planning ? 'Planning...' : 'Plan Update'}
           </button>
-          <button className="btn" onClick={handleApply} disabled={applying || planning || rollback !== 'idle'}>
+          <button className="btn" onClick={handleApply} disabled={applying || planning || rollback !== 'idle' || (plan !== null && isEmpty(plan))}>
             {applying ? 'Applying...' : 'Apply Update'}
           </button>
           <button className="btn btn-danger" onClick={handleRollback} disabled={rollback !== 'idle' || applying}>
