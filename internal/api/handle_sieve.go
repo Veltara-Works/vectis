@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/Veltara-Works/vectis/internal/mail"
 )
 
 const (
@@ -130,22 +132,32 @@ func (s *Server) handlePutSieveScript(w http.ResponseWriter, r *http.Request) {
 	defer revoke()
 
 	if err := s.sieveClient.PutScript(user, pass, req.Name, req.Content); err != nil {
+		var refused *mail.SieveRefusedError
+		if errors.As(err, &refused) {
+			s.logger.Warn("sieve script refused", "mailbox_id", mailboxID, "reason", refused.Reason)
+			respondError(w, r, http.StatusUnprocessableEntity, "SIEVE_REFUSED", "The mail server did not accept the filter script: "+refused.Reason)
+			return
+		}
 		s.logger.Error("put sieve script failed", "error", err)
-		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to save filter script: "+err.Error())
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to save filter script")
 		return
 	}
 
+	var activateErr error
 	if req.Active {
-		if err := s.sieveClient.SetActive(user, pass, req.Name); err != nil {
-			s.logger.Error("activate sieve script failed", "error", err)
-		}
+		activateErr = s.sieveClient.SetActive(user, pass, req.Name)
 	}
 
 	adminID := getAdminID(r.Context())
 	ip := clientIP(r)
 	s.audit.Log(r.Context(), &adminID, "sieve.update", "mailbox", &mailboxID,
-		map[string]any{"script": req.Name, "active": req.Active}, &ip)
+		map[string]any{"script": req.Name, "active": req.Active && activateErr == nil}, &ip)
 
+	if activateErr != nil {
+		s.logger.Error("activate sieve script failed", "error", activateErr)
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "The filter script was saved, but could not be activated")
+		return
+	}
 	respond(w, r, http.StatusOK, map[string]string{"status": "saved", "name": req.Name})
 }
 

@@ -53,11 +53,12 @@ $config['plugins'] = [
     'identity_select',
 ];
 
-// ManageSieve — connect to Dovecot's Sieve service.
-$config['managesieve_host']         = 'vectis-dovecot';
-$config['managesieve_port']         = 4190;
-$config['managesieve_usetls']       = false;
-$config['managesieve_conn_options'] = null;
+// ManageSieve (filter rules) — Dovecot lets nobody sign in there without STARTTLS,
+// which is what tls:// means.
+$config['managesieve_host']         = 'tls://vectis-dovecot:4190';
+$config['managesieve_conn_options'] = [
+    'ssl' => ['verify_peer' => false, 'verify_peer_name' => false],
+];
 
 // Upload limits.
 $config['upload_max_filesize'] = '{{ if .Webmail.UploadMaxMB }}{{ .Webmail.UploadMaxMB }}{{ else }}25{{ end }}M';

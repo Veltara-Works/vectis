@@ -1899,6 +1899,31 @@ func TestRoundcubeConfig_DoesNotLeakMasterSecret(t *testing.T) {
 	}
 }
 
+// Dovecot runs with ssl = required, so every service the webmail signs in to on a
+// user's behalf has to be reached with TLS. Without it, filter rules don't work.
+func TestRoundcubeConfig_SignsInWithTLS(t *testing.T) {
+	files, err := Generate(testData())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if f.RelPath != "webmail/roundcube.config.php" {
+			continue
+		}
+		for _, want := range []string{
+			"$config['imap_host'] = 'ssl://vectis-dovecot:993';",
+			"$config['smtp_host'] = 'tls://vectis-postfix:587';",
+			"$config['managesieve_host']         = 'tls://vectis-dovecot:4190';",
+		} {
+			if !strings.Contains(string(f.Content), want) {
+				t.Errorf("roundcube config lacks %s", want)
+			}
+		}
+		return
+	}
+	t.Fatal("webmail/roundcube.config.php was not generated")
+}
+
 func TestDeriveRoundcubeDESKey(t *testing.T) {
 	const secret = "super-master-secret-do-not-leak-0123456789abcdef"
 	key := DeriveRoundcubeDESKey(secret)

@@ -2,6 +2,7 @@ package mail
 
 import (
 	"bufio"
+	"crypto/tls"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -196,10 +197,34 @@ func (c *SieveClient) PutScript(user, password, name, content string) error {
 
 	resp, _ := reader.ReadString('\n')
 	resp = strings.TrimSpace(resp)
+	if strings.HasPrefix(resp, "NO") {
+		return &SieveRefusedError{Reason: sieveRefusal(reader, resp)}
+	}
 	if !strings.HasPrefix(resp, "OK") {
 		return fmt.Errorf("PUTSCRIPT failed: %s", resp)
 	}
 	return nil
+}
+
+// SieveRefusedError is Dovecot's answer to a script it does not accept, e.g. one with a mistake in it.
+type SieveRefusedError struct{ Reason string }
+
+func (e *SieveRefusedError) Error() string { return "PUTSCRIPT refused: " + e.Reason }
+
+// sieveRefusal returns the text of a NO answer, which is quoted or, over several lines, a literal.
+func sieveRefusal(r *bufio.Reader, resp string) string {
+	if i := strings.LastIndex(resp, "{"); i >= 0 {
+		if n, ok := parseSieveLiteral(resp[i:]); ok && n <= maxSieveScriptSize {
+			buf := make([]byte, n)
+			if _, err := io.ReadFull(r, buf); err == nil {
+				return strings.TrimSpace(strings.ReplaceAll(string(buf), "\r\n", "\n"))
+			}
+		}
+	}
+	if s := extractQuoted(resp); s != "" {
+		return s
+	}
+	return strings.TrimSpace(strings.TrimPrefix(resp, "NO"))
 }
 
 // SetActive activates a named script (deactivates any previously active script).
@@ -236,67 +261,116 @@ func (c *SieveClient) DeleteScript(user, password, name string) error {
 	}
 	defer conn.Close()
 
-	if _, err := fmt.Fprintf(conn, "DELETESCRIPT \"%s\"\r\n", name); err != nil {
-		return fmt.Errorf("send DELETESCRIPT: %w", err)
+	send := func(command string) (string, error) {
+		if _, err := fmt.Fprintf(conn, "%s\r\n", command); err != nil {
+			return "", fmt.Errorf("send %s: %w", command, err)
+		}
+		resp, _ := reader.ReadString('\n')
+		return strings.TrimSpace(resp), nil
 	}
-
-	resp, _ := reader.ReadString('\n')
-	resp = strings.TrimSpace(resp)
+	del := fmt.Sprintf("DELETESCRIPT \"%s\"", name)
+	resp, err := send(del)
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(resp, "NO (ACTIVE)") { // a script in use can't be deleted: stop using it first
+		if resp, err = send(`SETACTIVE ""`); err != nil {
+			return err
+		}
+		if !strings.HasPrefix(resp, "OK") {
+			return fmt.Errorf("SETACTIVE failed: %s", resp)
+		}
+		if resp, err = send(del); err != nil {
+			return err
+		}
+		if !strings.HasPrefix(resp, "OK") { // still there: back into use
+			_, _ = send(fmt.Sprintf("SETACTIVE \"%s\"", name))
+		}
+	}
 	if !strings.HasPrefix(resp, "OK") {
 		return fmt.Errorf("DELETESCRIPT failed: %s", resp)
 	}
 	return nil
 }
 
-func (c *SieveClient) connect(user, password string) (net.Conn, *bufio.Reader, error) {
+// sieveTimeout is for a whole ManageSieve session, from the connection to the last answer.
+const sieveTimeout = 30 * time.Second
+
+// connect signs in to ManageSieve. Dovecot runs with ssl = required, so that is only
+// possible after STARTTLS.
+func (c *SieveClient) connect(user, password string) (_ net.Conn, _ *bufio.Reader, err error) {
 	addr := net.JoinHostPort(c.host, c.port)
-	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
+	plain, err := net.DialTimeout("tcp", addr, 10*time.Second)
 	if err != nil {
 		return nil, nil, fmt.Errorf("dial managesieve %s: %w", addr, err)
 	}
-
-	reader := bufio.NewReader(conn)
-
-	// Read server greeting (multi-line, ends with OK).
-	for {
-		line, err := reader.ReadString('\n')
+	defer func() {
 		if err != nil {
-			conn.Close()
-			return nil, nil, fmt.Errorf("read greeting: %w", err)
+			plain.Close()
 		}
-		if strings.HasPrefix(strings.TrimSpace(line), "OK") {
-			break
-		}
+	}()
+	_ = plain.SetDeadline(time.Now().Add(sieveTimeout))
+
+	reader := bufio.NewReader(plain)
+	if err := readSieveGreeting(reader); err != nil {
+		return nil, nil, err
+	}
+	if _, err := fmt.Fprint(plain, "STARTTLS\r\n"); err != nil {
+		return nil, nil, fmt.Errorf("send STARTTLS: %w", err)
+	}
+	if resp, _ := reader.ReadString('\n'); !strings.HasPrefix(resp, "OK") {
+		return nil, nil, fmt.Errorf("STARTTLS failed: %s", strings.TrimSpace(resp))
+	}
+	if reader.Buffered() > 0 { // would be taken for an answer given under TLS
+		return nil, nil, fmt.Errorf("STARTTLS failed: unexpected data before the handshake")
 	}
 
-	// AUTHENTICATE PLAIN.
-	authStr := fmt.Sprintf("\x00%s\x00%s", user, password)
-	encoded := encodeBase64([]byte(authStr))
+	conn := tls.Client(plain, &tls.Config{ServerName: c.host, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}) //nolint:gosec // internal Dovecot on a private network; its certificate is for the public hostname
+	reader = bufio.NewReader(conn)
+	if err := readSieveGreeting(reader); err != nil { // sent again after the handshake
+		return nil, nil, err
+	}
+
+	encoded := encodeBase64([]byte("\x00" + user + "\x00" + password))
 	if _, err := fmt.Fprintf(conn, "AUTHENTICATE \"PLAIN\" \"%s\"\r\n", encoded); err != nil {
-		conn.Close()
 		return nil, nil, fmt.Errorf("send AUTHENTICATE: %w", err)
 	}
-
-	resp, _ := reader.ReadString('\n')
-	resp = strings.TrimSpace(resp)
-	if !strings.HasPrefix(resp, "OK") {
-		conn.Close()
-		return nil, nil, fmt.Errorf("authentication failed: %s", resp)
+	if resp, _ := reader.ReadString('\n'); !strings.HasPrefix(resp, "OK") {
+		return nil, nil, fmt.Errorf("authentication failed: %s", strings.TrimSpace(resp))
 	}
-
 	return conn, reader, nil
 }
 
+// readSieveGreeting reads the server's capabilities, which end with OK.
+func readSieveGreeting(r *bufio.Reader) error {
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return fmt.Errorf("read greeting: %w", err)
+		}
+		if strings.HasPrefix(line, "OK") {
+			return nil
+		}
+	}
+}
+
+// extractQuoted returns the first quoted string in s, with \" and \\ unescaped.
 func extractQuoted(s string) string {
-	start := strings.Index(s, "\"")
-	if start < 0 {
+	_, s, ok := strings.Cut(s, "\"")
+	if !ok {
 		return ""
 	}
-	end := strings.Index(s[start+1:], "\"")
-	if end < 0 {
-		return ""
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch {
+		case s[i] == '"':
+			return b.String()
+		case s[i] == '\\' && i+1 < len(s):
+			i++
+		}
+		b.WriteByte(s[i])
 	}
-	return s[start+1 : start+1+end]
+	return ""
 }
 
 func encodeBase64(data []byte) string {
