@@ -341,7 +341,7 @@ export const api = {
   updateMailbox: (id: string, updates: { password?: string; display_name?: string; quota_mb?: number; active?: boolean }) =>
     request<{ id: string }>('PATCH', `/mailboxes/${id}`, updates),
   deleteMailbox: (id: string) =>
-    request<void>('DELETE', `/mailboxes/${id}`, undefined, { 'X-Confirm-Delete': 'true' }),
+    request<{ message: string; warning?: string }>('DELETE', `/mailboxes/${id}`, undefined, { 'X-Confirm-Delete': 'true' }),
   // Sending suspension (abuse subsystem). Suspends/resumes outbound sending for
   // a mailbox; inbound delivery is unaffected. Enforced on the HTTP send API and
   // the Postfix submission path.

@@ -23,12 +23,18 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/Veltara-Works/vectis/internal/maildir"
+	"github.com/Veltara-Works/vectis/internal/orchestrator"
 	"github.com/Veltara-Works/vectis/internal/repository"
+	"github.com/Veltara-Works/vectis/internal/webmail"
 )
 
 // ErrSubjectNotFound is returned when no mailbox exists for the requested
@@ -36,6 +42,9 @@ import (
 // mailbox owner. (An operator admin account that merely shares the address is
 // not auto-erased — see Erase.)
 var ErrSubjectNotFound = errors.New("dsar: no mailbox found for subject")
+
+// ErrWebmailUnavailable is returned by Export if the webmail doesn't answer.
+var ErrWebmailUnavailable = errors.New("the webmail doesn't answer")
 
 // FormatVersion is stamped into account.json so downstream tooling can detect
 // the export schema.
@@ -53,6 +62,9 @@ type Service struct {
 	tombstones *repository.ErasureTombstoneRepo
 	mailRoot   string // base of the Maildir tree, e.g. /var/vectis/mail
 	logger     *slog.Logger
+
+	// Webmail is the webmail contacts, signatures and settings. nil: there are none.
+	Webmail *webmail.Accounts
 }
 
 // NewService builds a DSAR service. mailRoot is the on-disk base of the Maildir
@@ -194,11 +206,14 @@ func (s *Service) removeUserDir(r *resolved) (bool, error) {
 
 // ExportSummary reports what an export produced.
 type ExportSummary struct {
-	SubjectEmail string `json:"subject_email"`
-	Messages     int    `json:"messages"`
-	MailFiles    int    `json:"mail_files"`
-	Aliases      int    `json:"aliases"`
-	Bytes        int64  `json:"bytes"`
+	SubjectEmail    string `json:"subject_email"`
+	Messages        int    `json:"messages"`
+	MailFiles       int    `json:"mail_files"`
+	Aliases         int    `json:"aliases"`
+	Bytes           int64  `json:"bytes"`
+	Webmail         bool   `json:"webmail"`                     // webmail.json is in the export
+	WebmailOff      bool   `json:"webmail_off,omitempty"`       // webmail data may exist that can't be read now
+	WebmailTooLarge bool   `json:"webmail_too_large,omitempty"` // it is not in the export
 }
 
 // SubjectHasMailbox reports whether a live mailbox exists for subject. Handlers
@@ -214,8 +229,10 @@ func (s *Service) SubjectHasMailbox(ctx context.Context, subject string) (bool, 
 }
 
 // Export writes a DSAR access package (zip) for subject to w. The zip contains
-// account.json (Art.15 metadata) and the subject's raw message files under
-// messages/. Returns ErrSubjectNotFound if the subject has no mailbox.
+// account.json (Art.15 metadata), webmail.json (contacts, signatures and settings of the
+// webmail, if there are any) and the subject's raw message files under messages/.
+// Returns ErrSubjectNotFound if the subject has no mailbox, and ErrWebmailUnavailable,
+// before anything is written, if the webmail doesn't answer.
 // requestedBy is the super-admin's UUID (API) or nil (operator CLI).
 func (s *Service) Export(ctx context.Context, subject string, requestedBy *string, w io.Writer) (ExportSummary, error) {
 	var sum ExportSummary
@@ -237,17 +254,40 @@ func (s *Service) Export(ctx context.Context, subject string, requestedBy *strin
 		return sum, err
 	}
 
+	// Before anything is written: an export without this part must not look complete.
+	var contacts orchestrator.WebmailAccount
+	if s.Webmail != nil {
+		if contacts, err = s.Webmail.Export(ctx, r.localPart+"@"+domainOf(r)); err != nil {
+			return sum, fmt.Errorf("%w: %w", ErrWebmailUnavailable, err)
+		}
+	}
+
+	// Only closed at the end: closing it after an error would make a valid zip with a part missing.
 	zw := zip.NewWriter(w)
 
 	account := s.buildAccount(r, msgs, aliases)
+	if notes, ok := account["notes"].([]string); ok {
+		switch {
+		case contacts.Data != nil:
+			account["notes"] = append(notes, "The webmail contacts, signatures, saved replies and settings of this subject are in webmail.json.")
+		case contacts.TooLarge:
+			account["notes"] = append(notes, "NOT INCLUDED: the webmail contacts, signatures, saved replies and settings of this subject, because they are too large (more than 16 MB). The contacts can be exported in the webmail itself (Contacts, Export).")
+		case contacts.Off:
+			account["notes"] = append(notes, "Webmail is switched off on this server. If the subject used it before, its database still has contacts and settings that are not in this export.")
+		}
+	}
 	if err := writeJSONEntry(zw, "account.json", account); err != nil {
-		_ = zw.Close()
 		return sum, err
+	}
+
+	if contacts.Data != nil {
+		if err := writeJSONEntry(zw, "webmail.json", contacts.Data); err != nil {
+			return sum, err
+		}
 	}
 
 	mailFiles, mailBytes, err := s.addMaildir(zw, s.maildirPath(r))
 	if err != nil {
-		_ = zw.Close()
 		return sum, err
 	}
 
@@ -259,13 +299,16 @@ func (s *Service) Export(ctx context.Context, subject string, requestedBy *strin
 	sum.Aliases = len(aliases)
 	sum.MailFiles = mailFiles
 	sum.Bytes = mailBytes
+	sum.Webmail = contacts.Data != nil
+	sum.WebmailOff = contacts.Off
+	sum.WebmailTooLarge = contacts.TooLarge
 
 	// Record the access request itself against the requesting actor (a valid
 	// admin UUID from the API, or nil for an operator CLI run — never a sentinel
 	// string, which would fail the audit_log.admin_id UUID FK).
 	if s.audit != nil {
 		if err := s.audit.Log(ctx, requestedBy, "dsar.export", "data_subject", nil, map[string]any{
-			"subject": subject, "messages": sum.Messages, "mail_files": sum.MailFiles, "aliases": sum.Aliases,
+			"subject": subject, "messages": sum.Messages, "mail_files": sum.MailFiles, "aliases": sum.Aliases, "webmail": sum.Webmail, "webmail_too_large": sum.WebmailTooLarge,
 		}, nil); err != nil {
 			s.logger.Warn("dsar: failed to audit export", "error", err)
 		}
@@ -365,6 +408,7 @@ func disclosure() map[string]any {
 			"Message metadata (sender, recipients, subject, size, status, timestamps)",
 			"Message content (the mailbox's stored mail)",
 			"Aliases that forward to or from the subject",
+			"Webmail data (contacts, signatures, saved replies and settings)",
 		},
 		"recipients": "Message recipients and their mail providers; spam/deliverability services configured by the operator.",
 		"retention":  "Governed by the operator's retention configuration (see the data-retention sweeper) and the mailbox's own lifecycle.",
@@ -373,44 +417,149 @@ func disclosure() map[string]any {
 	}
 }
 
-// addMaildir walks a Maildir's cur/ and new/ subdirectories and copies each
-// stored message into the zip under messages/<sub>/<name>.eml. A missing
-// Maildir (subject never received mail) is not an error.
+// addMaildir writes every stored message into the zip: the inbox under
+// messages/cur and messages/new, each other folder under messages/<folder>/. Folders
+// are the Maildir's subfolders with a dot, such as .Sent or .Archive.2026. A missing
+// maildir (a mailbox that never got mail) is fine.
 func (s *Service) addMaildir(zw *zip.Writer, maildir string) (files int, bytes int64, err error) {
 	if maildir == "" {
 		return 0, 0, nil
 	}
-	for _, sub := range []string{"cur", "new"} {
-		dir := filepath.Join(maildir, sub)
-		entries, derr := os.ReadDir(dir)
-		if derr != nil {
-			if os.IsNotExist(derr) {
-				continue
-			}
-			return files, bytes, fmt.Errorf("read maildir %s: %w", sub, derr)
-		}
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			n, werr := copyFileToZip(zw, filepath.Join(dir, e.Name()),
-				"messages/"+sub+"/"+e.Name()+".eml")
-			if werr != nil {
-				return files, bytes, werr
-			}
-			files++
-			bytes += n
+	x := &mailExport{zw: zw, names: map[string]bool{}, seen: map[mailFile]bool{}}
+	// The mailbox stays in use, and a message can move from a folder that is still to
+	// be read to one that was read already. So look again until there is nothing new.
+	for again := 0; again < 5; again++ {
+		before := x.files
+		if err := x.addFolders(maildir, again > 0); err != nil || x.files == before {
+			return x.files, x.bytes, err
 		}
 	}
-	return files, bytes, nil
+	return x.files, x.bytes, nil
 }
 
-func copyFileToZip(zw *zip.Writer, src, zipName string) (int64, error) {
-	f, err := os.Open(src)
+// mailFile identifies a message whatever its name is: Dovecot moves and copies
+// messages to other folders as links to the same file.
+type mailFile struct {
+	dev, ino uint64
+	mtime    int64
+}
+
+type mailExport struct {
+	zw    *zip.Writer
+	names map[string]bool   // folder and the part of the file name that never changes
+	seen  map[mailFile]bool // what is in the zip
+	files int
+	bytes int64
+}
+
+func (x *mailExport) addFolders(maildir string, again bool) error {
+	entries, err := os.ReadDir(maildir)
 	if err != nil {
-		return 0, fmt.Errorf("open mail file: %w", err)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read maildir: %w", err)
+	}
+	folders := []string{""}
+	for _, e := range entries {
+		if e.IsDir() && strings.Trim(e.Name(), ".") != "" && e.Name()[0] == '.' {
+			folders = append(folders, e.Name())
+		}
+	}
+	for _, folder := range folders {
+		if err := x.addFolder(maildir, folder, again); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addFolder writes the messages of one folder into the zip. Reading a message moves it
+// from new to cur, and marking it renames it there. So new comes first, and a file that
+// is gone is looked for under its new name. again: only what isn't in the zip at all yet.
+func (x *mailExport) addFolder(maildir, folder string, again bool) error {
+	dir := filepath.Join(maildir, folder)
+	for _, sub := range []string{"new", "cur"} {
+		entries, err := os.ReadDir(filepath.Join(dir, sub))
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return fmt.Errorf("read mail folder: %w", err)
+		}
+		for _, e := range entries {
+			base, _, _ := strings.Cut(e.Name(), ":")
+			if e.IsDir() || x.names[folder+"/"+base] {
+				continue
+			}
+			if err := x.addMail(dir, folder, sub, e.Name(), again); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (x *mailExport) addMail(dir, folder, sub, name string, again bool) error {
+	f, err := openMail(dir, sub, name)
+	if os.IsNotExist(err) {
+		return nil // deleted, or moved to another folder, where the next round finds it
+	}
+	if err != nil {
+		return fmt.Errorf("open mail file: %w", err)
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("open mail file: %w", err)
+	}
+	var id mailFile
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		id = mailFile{dev: uint64(st.Dev), ino: st.Ino, mtime: info.ModTime().UnixNano()}
+	}
+	if !again || !x.seen[id] {
+		n, err := copyFileToZip(x.zw, f, path.Join("messages", zipName(strings.TrimLeft(folder, ".")), sub, zipName(name)+".eml"))
+		if err != nil {
+			return err
+		}
+		x.files++
+		x.bytes += n
+	}
+	x.seen[id] = true
+	base, _, _ := strings.Cut(name, ":")
+	x.names[folder+"/"+base] = true
+	return nil
+}
+
+// zipName makes one part of a path in the zip harmless. People choose the names of their
+// folders, and some programs take a backslash for a separator when they unpack.
+func zipName(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '/' || r == '\\' || unicode.IsControl(r) {
+			return '_'
+		}
+		return r
+	}, s)
+}
+
+func openMail(dir, sub, name string) (*os.File, error) {
+	f, err := os.Open(filepath.Join(dir, sub, name))
+	for try := 0; os.IsNotExist(err) && try < 3; try++ {
+		base, _, _ := strings.Cut(name, ":")
+		entries, derr := os.ReadDir(filepath.Join(dir, "cur"))
+		if derr != nil {
+			return nil, derr
+		}
+		i := slices.IndexFunc(entries, func(e os.DirEntry) bool { b, _, _ := strings.Cut(e.Name(), ":"); return b == base })
+		if i < 0 {
+			break
+		}
+		f, err = os.Open(filepath.Join(dir, "cur", entries[i].Name()))
+	}
+	return f, err
+}
+
+func copyFileToZip(zw *zip.Writer, f *os.File, zipName string) (int64, error) {
 	w, err := zw.Create(zipName)
 	if err != nil {
 		return 0, fmt.Errorf("create zip entry: %w", err)
@@ -446,6 +595,8 @@ type EraseResult struct {
 	Aliases         int64  `json:"aliases_deleted"`
 	MailboxDeleted  bool   `json:"mailbox_deleted"`
 	MaildirRemoved  bool   `json:"maildir_removed"`
+	WebmailRemoved  bool   `json:"webmail_removed"`        // contacts, signature and settings
+	WebmailPending  bool   `json:"webmail_pending"`        // the same, deleted as soon as the webmail can be reached
 	AdminRetained   bool   `json:"admin_account_retained"` // a same-address operator account was left in place
 	TombstoneID     string `json:"tombstone_id"`
 }
@@ -454,7 +605,8 @@ type EraseResult struct {
 // the erasure survives a backup restore. erasedBy is the super-admin's UUID
 // (API) or nil (operator CLI). Returns ErrSubjectNotFound if no mailbox exists.
 //
-// Scope: mailbox, its on-disk mail and filter rules, its message metadata and its aliases. A
+// Scope: mailbox, its on-disk mail and filter rules, its webmail contacts and settings, its
+// message metadata and its aliases. A
 // separate admin/operator account that happens to share the address is NOT
 // auto-deleted (that could lock the operator out of their own install); it is
 // reported via AdminRetained for manual review. The audit trail and billing
@@ -470,6 +622,13 @@ func (s *Service) Erase(ctx context.Context, subject string, erasedBy *string) (
 	}
 	res.SubjectEmail = subject
 	res.AdminRetained = r.admin != nil
+
+	// First on the list: a repeated erasure no longer finds the mailbox.
+	if s.Webmail != nil {
+		if err := s.Webmail.OrderErasure(ctx, r.localPart+"@"+domainOf(r)); err != nil {
+			return res, err
+		}
+	}
 
 	// Everything goes, even if a wrong clock has given it a date in the future.
 	counts, err := s.purge(ctx, r, time.Now().AddDate(100, 0, 0))
@@ -487,6 +646,19 @@ func (s *Service) Erase(ctx context.Context, subject string, erasedBy *string) (
 	}
 	res.TombstoneID = tomb.ID
 
+	// After the mailbox, so that nobody can sign in to the webmail again in between.
+	if s.Webmail != nil {
+		removal, err := s.Webmail.Erase(ctx, r.localPart+"@"+domainOf(r))
+		if err != nil {
+			return res, fmt.Errorf("remove the webmail contacts and settings: %w", err)
+		}
+		res.WebmailRemoved, res.WebmailPending = removal.Found, removal.Later
+		if removal.Later {
+			s.logger.Warn("dsar: the webmail contacts and settings will be deleted as soon as the webmail can be reached",
+				"subject", subject, "switched_off", removal.Off, "cause", removal.Cause)
+		}
+	}
+
 	if s.audit != nil {
 		if err := s.audit.Log(ctx, erasedBy, "dsar.erase", "data_subject", nil, map[string]any{
 			"subject":                  subject,
@@ -494,6 +666,8 @@ func (s *Service) Erase(ctx context.Context, subject string, erasedBy *string) (
 			"aliases_deleted":          res.Aliases,
 			"mailbox_deleted":          res.MailboxDeleted,
 			"maildir_removed":          res.MaildirRemoved,
+			"webmail_removed":          res.WebmailRemoved,
+			"webmail_pending":          res.WebmailPending,
 			"admin_account_retained":   res.AdminRetained,
 			"tombstone_id":             res.TombstoneID,
 		}, nil); err != nil {
@@ -604,6 +778,12 @@ func (s *Service) ReconcileTombstones(ctx context.Context) (ReconcileSummary, er
 		if err != nil {
 			s.logger.Error("dsar: reconcile purge failed", "subject", t.SubjectEmail, "error", err)
 			continue
+		}
+		// The restored database may not know any more that this was still to be done.
+		if c.mailboxDeleted && s.Webmail != nil {
+			if _, err := s.Webmail.Erase(ctx, r.localPart+"@"+domainOf(r)); err != nil {
+				s.logger.Error("dsar: reconcile webmail data failed", "subject", t.SubjectEmail, "error", err)
+			}
 		}
 		resurrected := c.messages > 0 || c.aliases > 0 || c.mailboxDeleted || c.maildirRemoved
 		if resurrected {

@@ -12,17 +12,21 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/Veltara-Works/vectis/internal/database"
 	"github.com/Veltara-Works/vectis/internal/dsar"
+	"github.com/Veltara-Works/vectis/internal/orchestrator"
 	"github.com/Veltara-Works/vectis/internal/repository"
 	"github.com/Veltara-Works/vectis/internal/types"
+	"github.com/Veltara-Works/vectis/internal/webmail"
 )
 
 func TestDSARExportEraseReconcile(t *testing.T) {
@@ -136,10 +140,36 @@ func TestDSARExportEraseReconcile(t *testing.T) {
 	writeMail("cur", "1700000000.M1.host", "Subject: hello\r\n\r\nstored body one\r\n")
 	writeMail("new", "1700000001.M2.host", "Subject: world\r\n\r\nstored body two\r\n")
 
+	writeMail(".Sent/cur", "1700000002.M3.host:2,S", "Subject: sent\r\n\r\nsent body\r\n")
+	writeMail(".Archive.2026/new", "1700000003.M4.host", "Subject: kept\r\n\r\nkept body\r\n")
+
 	svc := dsar.NewService(domains, mailboxes, aliases, admins, messages, audit, tombstones, mailRoot, logger)
+
+	address := localPart + "@" + dom.Name
+	var asked []string
+	webmailDown := true
+	svc.Webmail = &webmail.Accounts{
+		Purges: repository.NewWebmailPurgeRepo(pool),
+		Ask: func(_ context.Context, req orchestrator.WebmailRequest) (orchestrator.WebmailAccount, error) {
+			if webmailDown {
+				return orchestrator.WebmailAccount{}, errors.New("no answer")
+			}
+			asked = append(asked, string(req.Action)+" "+req.Address)
+			acc := orchestrator.WebmailAccount{Found: true}
+			if req.Action == orchestrator.WebmailExport {
+				acc.Data = []byte(`{"accounts":[{"contacts":[{"name":"Ann"}]}]}`)
+			}
+			return acc, nil
+		},
+	}
+	defer func() { _ = svc.Webmail.Purges.Drop(ctx, address) }()
 
 	// --- Export ---
 	var buf bytes.Buffer
+	if _, err := svc.Export(ctx, subject, nil, &buf); !errors.Is(err, dsar.ErrWebmailUnavailable) || buf.Len() != 0 {
+		t.Errorf("export without an answer from the webmail: got %v and %d bytes, want an error and nothing", err, buf.Len())
+	}
+	webmailDown = false
 	sum, err := svc.Export(ctx, subject, nil, &buf)
 	if err != nil {
 		t.Fatalf("export: %v", err)
@@ -147,8 +177,11 @@ func TestDSARExportEraseReconcile(t *testing.T) {
 	if sum.Messages != 2 {
 		t.Errorf("export message metadata count = %d, want 2", sum.Messages)
 	}
-	if sum.MailFiles != 2 {
-		t.Errorf("export mail files = %d, want 2", sum.MailFiles)
+	if sum.MailFiles != 4 {
+		t.Errorf("export mail files = %d, want 4", sum.MailFiles)
+	}
+	if !sum.Webmail || len(asked) != 1 || asked[0] != "export "+address {
+		t.Errorf("export webmail data = %v, asked %q", sum.Webmail, asked)
 	}
 	if sum.Aliases != 1 {
 		t.Errorf("export aliases = %d, want 1", sum.Aliases)
@@ -160,12 +193,24 @@ func TestDSARExportEraseReconcile(t *testing.T) {
 	}
 	want := map[string]bool{
 		"account.json":                        false,
+		"webmail.json":                        false,
 		"messages/cur/1700000000.M1.host.eml": false,
 		"messages/new/1700000001.M2.host.eml": false,
+
+		"messages/Sent/cur/1700000002.M3.host:2,S.eml":     false,
+		"messages/Archive.2026/new/1700000003.M4.host.eml": false,
 	}
 	for _, f := range zr.File {
 		if _, ok := want[f.Name]; ok {
 			want[f.Name] = true
+		}
+		if f.Name == "webmail.json" {
+			rc, _ := f.Open()
+			b, _ := io.ReadAll(rc)
+			rc.Close()
+			if !bytes.Contains(b, []byte(`"Ann"`)) {
+				t.Errorf("exported webmail data: %s", b)
+			}
 		}
 		if f.Name == "messages/cur/1700000000.M1.host.eml" {
 			rc, _ := f.Open()
@@ -182,13 +227,21 @@ func TestDSARExportEraseReconcile(t *testing.T) {
 		}
 	}
 
-	// --- Erase ---
+	// --- Erase, while the webmail doesn't answer: its part follows by itself ---
+	webmailDown = true
 	res, err := svc.Erase(ctx, subject, nil)
 	if err != nil {
 		t.Fatalf("erase: %v", err)
 	}
 	if res.MessageMetadata != 2 || res.Aliases != 1 || !res.MailboxDeleted || !res.MaildirRemoved {
 		t.Fatalf("unexpected erase result: %+v", res)
+	}
+	if res.WebmailRemoved || !res.WebmailPending {
+		t.Errorf("webmail data: removed %v, pending %v, want pending", res.WebmailRemoved, res.WebmailPending)
+	}
+	webmailDown, asked = false, nil
+	if err := svc.Webmail.RunList(ctx, logger); err != nil || !slices.Contains(asked, "remove "+address) {
+		t.Errorf("webmail data afterwards: asked %q, %v", asked, err)
 	}
 	if res.TombstoneID == "" {
 		t.Fatal("erase did not record a tombstone")

@@ -176,6 +176,13 @@ func (s *Server) handleSCIMCreateUser(w http.ResponseWriter, r *http.Request) {
 		scim.WriteError(w, http.StatusInternalServerError, "", "Internal error")
 		return
 	}
+	if !stored {
+		if stored, lerr = s.webmail.Left(r.Context(), localPart+"@"+domain.Name); lerr != nil {
+			s.logger.Error("scim: look for webmail data of an earlier mailbox failed", "error", lerr)
+			scim.WriteError(w, http.StatusServiceUnavailable, "", webmailUnavailableMsg(localPart+"@"+domain.Name)+" Try again in a minute.")
+			return
+		}
+	}
 	if stored {
 		scim.WriteError(w, http.StatusConflict, "", oldMailMsg(localPart+"@"+domain.Name)+
 			" Create the mailbox in the Vectis dashboard, where you can choose what happens to it.")

@@ -62,7 +62,7 @@ func (s *Server) dnsRecords(domain *repository.Domain) []dnsRecord {
 	}
 	records = append(records, dnsRecord{ID: "dmarc", Type: "TXT", Name: "_dmarc." + domain.Name, Value: dkim.DMARCRecord(domain.Name)})
 	if domain.VerificationStatus != "verified" && domain.VerificationToken != nil && *domain.VerificationToken != "" {
-		records = append(records, dnsRecord{ID: "verification", Type: "TXT", Name: domain.Name, Value: *domain.VerificationToken, Required: true})
+		records = append(records, dnsRecord{ID: "verification", Type: "TXT", Name: domain.Name, Value: *domain.VerificationToken})
 	}
 	if s.hostname != domain.Name { // otherwise the domain's own SPF record covers it
 		records = append(records, dnsRecord{ID: "server_spf", Type: "TXT", Name: s.hostname, Value: dkim.HostnameSPFRecord})

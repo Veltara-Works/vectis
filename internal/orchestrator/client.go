@@ -328,6 +328,11 @@ func (c *Client) doJSON(ctx context.Context, method, path string, dest any) erro
 // doJSONWithBody performs an HTTP request with an optional request body and
 // decodes the JSON response into dest.
 func (c *Client) doJSONWithBody(ctx context.Context, method, path string, reqBody io.Reader, dest any) error {
+	return c.doJSONLimit(ctx, method, path, reqBody, dest, 1<<20) // 1 MB max
+}
+
+// doJSONLimit is doJSONWithBody for an answer of at most limit bytes.
+func (c *Client) doJSONLimit(ctx context.Context, method, path string, reqBody io.Reader, dest any, limit int64) error {
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reqBody)
 	if err != nil {
 		return err
@@ -344,7 +349,7 @@ func (c *Client) doJSONWithBody(ctx context.Context, method, path string, reqBod
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // 1 MB max
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
 		return fmt.Errorf("reading response: %w", err)
 	}

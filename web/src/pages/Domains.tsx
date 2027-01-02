@@ -182,8 +182,8 @@ export default function DomainsPage({ features = [] }: DomainsPageProps) {
 
       {verifyInfo && (
         <div className="card">
-          <h3 className="mb-1">Domain Verification Required</h3>
-          <p className="text-muted mb-1">Add this TXT record to <strong>{verifyInfo.domain}</strong> DNS to verify ownership:</p>
+          <h3 className="mb-1">Domain Verification (optional)</h3>
+          <p className="text-muted mb-1">Add this TXT record to <strong>{verifyInfo.domain}</strong> DNS to mark the domain as verified in Vectis. Mail works without it:</p>
           <p className="mono"><strong>Type:</strong> TXT</p>
           <p className="mono"><strong>Name:</strong> {verifyInfo.name}</p>
           <p className="mono mt-1" style={{ wordBreak: 'break-all' }}><strong>Value:</strong> {verifyInfo.token}</p>

@@ -92,6 +92,7 @@ func dsarBuild(cmd *cobra.Command) (*dsar.Service, context.Context, context.Canc
 		repository.NewErasureTombstoneRepo(pool),
 		dsar.MailRootFromLocation(cfg.Dovecot.MailLocation), logger,
 	)
+	svc.Webmail = webmailAccounts(cmd, pool)
 	cleanup := func() { pool.Close() }
 	return svc, ctx, cancel, cleanup, nil
 }
@@ -121,6 +122,9 @@ func runDSARExport(cmd *cobra.Command, args []string) error {
 
 	sum, err := svc.Export(ctx, dsarSubject, nil, f)
 	if err != nil {
+		if st, serr := f.Stat(); serr == nil && st.Mode().IsRegular() {
+			_ = os.Remove(dsarOutput) // nobody should take a part for the whole
+		}
 		if errors.Is(err, dsar.ErrSubjectNotFound) {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Error: no mailbox found for %q\n", dsarSubject)
 			os.Exit(1)
@@ -136,6 +140,15 @@ func runDSARExport(cmd *cobra.Command, args []string) error {
 	} else {
 		fmt.Fprintf(cmd.OutOrStdout(), "Exported %s: %d messages, %d mail files, %d aliases → %s\n",
 			dsarSubject, sum.Messages, sum.MailFiles, sum.Aliases, dsarOutput)
+		if sum.Webmail {
+			fmt.Fprintln(cmd.OutOrStdout(), "The webmail contacts and settings are in webmail.json.")
+		}
+		if sum.WebmailTooLarge {
+			fmt.Fprintln(cmd.OutOrStdout(), "Note: the webmail contacts and settings are NOT in the export, they are too large (more than 16 MB).\nThe contacts can be exported in the webmail itself: Contacts, Export.")
+		}
+		if sum.WebmailOff {
+			fmt.Fprintln(cmd.OutOrStdout(), "Note: webmail is switched off. If it was used before, its contacts and settings are not in the export.")
+		}
 	}
 	return nil
 }
@@ -176,8 +189,11 @@ func runDSARErase(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), string(out))
 	} else {
 		fmt.Fprintf(cmd.OutOrStdout(),
-			"Erased %s: %d message rows, %d aliases, mailbox=%t, maildir=%t (tombstone %s)\n",
-			res.SubjectEmail, res.MessageMetadata, res.Aliases, res.MailboxDeleted, res.MaildirRemoved, res.TombstoneID)
+			"Erased %s: %d message rows, %d aliases, mailbox=%t, maildir=%t, webmail=%t (tombstone %s)\n",
+			res.SubjectEmail, res.MessageMetadata, res.Aliases, res.MailboxDeleted, res.MaildirRemoved, res.WebmailRemoved, res.TombstoneID)
+		if res.WebmailPending {
+			fmt.Fprintln(cmd.OutOrStdout(), "Note: the webmail can't be reached now. The webmail contacts and settings are deleted as soon as it can.")
+		}
 		if res.AdminRetained {
 			fmt.Fprintf(cmd.OutOrStdout(),
 				"Note: an operator/admin account shares this address and was left in place — review and remove it manually if required.\n")

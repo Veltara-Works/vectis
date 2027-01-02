@@ -12,7 +12,10 @@ import (
 
 	"github.com/Veltara-Works/vectis/internal/auth"
 	"github.com/Veltara-Works/vectis/internal/maildir"
+	"github.com/Veltara-Works/vectis/internal/orchestrator"
 	"github.com/Veltara-Works/vectis/internal/repository"
+	"github.com/Veltara-Works/vectis/internal/webmail"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 )
 
@@ -36,8 +39,9 @@ var mailboxListCmd = &cobra.Command{
 var mailboxRemoveCmd = &cobra.Command{
 	Use:   "remove",
 	Short: "Remove a mailbox by email address",
-	Long: "Remove a mailbox by --email, with all its mail and filter rules. This can't be undone, so it needs\n" +
-		"--confirm. With --keep-mail the mail stays on the disk: a new mailbox with the same address can take it over.",
+	Long: "Remove a mailbox by --email, with all its mail, filter rules, and webmail contacts and settings. This can't\n" +
+		"be undone, so it needs --confirm. With --keep-mail all that stays: a new mailbox with the same address can\n" +
+		"take it over.",
 	RunE: runMailboxRemove,
 }
 
@@ -134,7 +138,11 @@ func runMailboxAdd(cmd *cobra.Command, args []string) error {
 	mboxRepo := repository.NewMailboxRepo(pool)
 	localPart = repository.NormalizeLocalPart(localPart)
 	address := localPart + "@" + domain.Name
-	existing, _ := mboxRepo.GetByEmail(ctx, domain.ID, localPart)
+	existing, err := mboxRepo.GetByEmail(ctx, domain.ID, localPart)
+	if err != nil { // not "there is none": what an earlier mailbox left may be deleted below
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
+		os.Exit(1)
+	}
 	if existing != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: mailbox %s already exists\n", address)
 		os.Exit(1)
@@ -155,14 +163,25 @@ func runMailboxAdd(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: the mailbox isn't created: %s\n", err)
 		os.Exit(1)
 	}
+	contacts := webmailAccounts(cmd, pool)
+	webmailUnavailable := func(err error) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: the mailbox isn't created: look for webmail contacts and settings of an earlier mailbox: %s\n"+
+			"Try again in a minute, or use --existing-mail keep if the address stays with the same person.\n", err)
+		os.Exit(1)
+	}
 	if mailboxExistingMail == "" {
 		stored, err := maildir.HasStored(root, domain.Name, localPart)
 		if err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Error: look for the mail of an earlier mailbox: %s\n", err)
 			os.Exit(1)
 		}
+		if !stored {
+			if stored, err = contacts.Left(ctx, address); err != nil {
+				webmailUnavailable(err)
+			}
+		}
 		if stored {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Error: there is still mail or a filter rule from an earlier mailbox %s.\n"+
+			fmt.Fprintf(cmd.ErrOrStderr(), "Error: there is still data from an earlier mailbox %s: mail, filter rules, or webmail contacts and settings.\n"+
 				"Repeat the command with --existing-mail delete to delete it, or --existing-mail keep to give it to the new mailbox.\n", address)
 			os.Exit(1)
 		}
@@ -187,13 +206,32 @@ func runMailboxAdd(cmd *cobra.Command, args []string) error {
 		input.QuotaMB = &mailboxQuota
 	}
 
-	if mailboxExistingMail == "delete" {
+	// Looking and deleting can take a while, so each step has its own time limit.
+	ctx, cancelCreate := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancelCreate()
+	switch mailboxExistingMail {
+	case "keep":
+		if err := contacts.Keep(ctx, address); err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
+			os.Exit(1)
+		}
+	case "delete":
+		removal, err := contacts.Remove(ctx, address)
+		if err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
+			os.Exit(1)
+		}
+		if removal.Later && !removal.Off {
+			webmailUnavailable(removal.Cause)
+		}
 		if _, err := maildir.Remove(root, domain.Name, localPart); err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Error: delete the mail of the earlier mailbox: %s\n", err)
 			os.Exit(1)
 		}
 	}
-	mailbox, err := mboxRepo.Create(ctx, input)
+	createCtx, cancelInsert := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelInsert()
+	mailbox, err := mboxRepo.Create(createCtx, input)
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", err)
 		os.Exit(1)
@@ -286,14 +324,35 @@ func runMailboxList(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// insideAPIContainer reports whether vectis runs in the api container, not on the host.
+func insideAPIContainer() bool {
+	if _, err := os.Stat("/.dockerenv"); err != nil {
+		return false
+	}
+	_, err := exec.LookPath("docker")
+	return err != nil
+}
+
+// webmailAccounts looks after the webmail data of this server's mailboxes.
+func webmailAccounts(cmd *cobra.Command, pool *pgxpool.Pool) *webmail.Accounts {
+	return &webmail.Accounts{
+		Purges: repository.NewWebmailPurgeRepo(pool),
+		Ask: func(ctx context.Context, req orchestrator.WebmailRequest) (orchestrator.WebmailAccount, error) {
+			client, err := newOrchestratorClient(cmd)
+			if err != nil {
+				return orchestrator.WebmailAccount{}, err
+			}
+			return client.WebmailAccount(ctx, req)
+		},
+	}
+}
+
 // storedMailRoot returns the folder with everybody's mail. Inside the api container
 // that is /var/vectis/mail. On the host it is a Docker volume, and /var/vectis/mail
 // is an empty folder: using that one would look as if nobody had any mail.
 func storedMailRoot() (string, error) {
-	if _, err := os.Stat("/.dockerenv"); err == nil {
-		if _, err := exec.LookPath("docker"); err != nil {
-			return "/var/vectis/mail", nil
-		}
+	if insideAPIContainer() {
+		return "/var/vectis/mail", nil
 	}
 	out, err := exec.Command("docker", "volume", "inspect", "-f", "{{.Mountpoint}}", "vectis_mail-data").Output()
 	if err != nil {
@@ -394,11 +453,23 @@ func runMailboxRemove(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	var contacts webmail.Removal
+	if !mailboxKeepMail {
+		// Not ctx: deleting a lot of mail can use up its time.
+		if contacts, err = webmailAccounts(cmd, pool).Remove(context.Background(), mailbox.LocalPart+"@"+domain.Name); err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Error: the mailbox %s and its mail are removed, but not its webmail contacts and settings: %s\n"+
+				"If the address is used again, vectis asks what to do with them.\n", mailboxRemoveEmail, err)
+			os.Exit(1)
+		}
+	}
+
 	if jsonOutput {
 		out, _ := json.MarshalIndent(map[string]any{
-			"message":      "Mailbox removed",
-			"mailbox":      mailboxRemoveEmail,
-			"mail_deleted": mailDeleted,
+			"message":         "Mailbox removed",
+			"mailbox":         mailboxRemoveEmail,
+			"mail_deleted":    mailDeleted,
+			"webmail_deleted": contacts.Found,
+			"webmail_pending": contacts.Later,
 		}, "", "  ")
 		fmt.Fprintln(cmd.OutOrStdout(), string(out))
 		return nil
@@ -406,11 +477,17 @@ func runMailboxRemove(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(cmd.OutOrStdout(), "Mailbox %s removed.\n", mailboxRemoveEmail)
 	switch {
 	case mailboxKeepMail:
-		fmt.Fprintln(cmd.OutOrStdout(), "Any mail and filter rules it had are still on the disk.")
+		fmt.Fprintln(cmd.OutOrStdout(), "Any mail, filter rules, and webmail contacts and settings it had are kept.")
 	case mailDeleted:
 		fmt.Fprintln(cmd.OutOrStdout(), "Its mail and filter rules are deleted.")
 	default:
 		fmt.Fprintf(cmd.OutOrStdout(), "It had no mail in %s.\n", root)
+	}
+	if contacts.Found {
+		fmt.Fprintln(cmd.OutOrStdout(), "Its webmail contacts and settings are deleted.")
+	}
+	if note := contacts.Note(); note != "" {
+		fmt.Fprintln(cmd.OutOrStdout(), note)
 	}
 	return nil
 }
@@ -420,11 +497,11 @@ func init() {
 	mailboxAddCmd.Flags().StringVar(&mailboxPassword, "password", "", "Mailbox password (required)")
 	mailboxAddCmd.Flags().IntVar(&mailboxQuota, "quota", 0, "Quota in MB (default: 1024)")
 	mailboxAddCmd.Flags().StringVar(&mailboxDisplayName, "display-name", "", "Display name")
-	mailboxAddCmd.Flags().StringVar(&mailboxExistingMail, "existing-mail", "", "If an earlier mailbox left mail: 'delete' it, or 'keep' it for the new mailbox")
+	mailboxAddCmd.Flags().StringVar(&mailboxExistingMail, "existing-mail", "", "If an earlier mailbox left mail or webmail data: 'delete' it, or 'keep' it for the new mailbox")
 	mailboxListCmd.Flags().StringVar(&mailboxListDomain, "domain", "", "Only list mailboxes for this domain (default: all domains)")
 	mailboxRemoveCmd.Flags().StringVar(&mailboxRemoveEmail, "email", "", "Email address to remove (user@domain, required)")
 	mailboxRemoveCmd.Flags().BoolVar(&mailboxRemoveConfirm, "confirm", false, "Confirm destructive removal")
-	mailboxRemoveCmd.Flags().BoolVar(&mailboxKeepMail, "keep-mail", false, "Leave the mail and filter rules on the disk")
+	mailboxRemoveCmd.Flags().BoolVar(&mailboxKeepMail, "keep-mail", false, "Leave the mail, filter rules, and webmail contacts and settings")
 
 	mailboxCmd.AddCommand(mailboxAddCmd)
 	mailboxCmd.AddCommand(mailboxListCmd)
