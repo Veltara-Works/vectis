@@ -2,6 +2,7 @@ package mail
 
 import (
 	"bufio"
+	"crypto/tls"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -248,43 +249,65 @@ func (c *SieveClient) DeleteScript(user, password, name string) error {
 	return nil
 }
 
-func (c *SieveClient) connect(user, password string) (net.Conn, *bufio.Reader, error) {
+// sieveTimeout is for a whole ManageSieve session, from the connection to the last answer.
+const sieveTimeout = 30 * time.Second
+
+// connect signs in to ManageSieve. Dovecot runs with ssl = required, so that is only
+// possible after STARTTLS.
+func (c *SieveClient) connect(user, password string) (_ net.Conn, _ *bufio.Reader, err error) {
 	addr := net.JoinHostPort(c.host, c.port)
-	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
+	plain, err := net.DialTimeout("tcp", addr, 10*time.Second)
 	if err != nil {
 		return nil, nil, fmt.Errorf("dial managesieve %s: %w", addr, err)
 	}
-
-	reader := bufio.NewReader(conn)
-
-	// Read server greeting (multi-line, ends with OK).
-	for {
-		line, err := reader.ReadString('\n')
+	defer func() {
 		if err != nil {
-			conn.Close()
-			return nil, nil, fmt.Errorf("read greeting: %w", err)
+			plain.Close()
 		}
-		if strings.HasPrefix(strings.TrimSpace(line), "OK") {
-			break
-		}
+	}()
+	_ = plain.SetDeadline(time.Now().Add(sieveTimeout))
+
+	reader := bufio.NewReader(plain)
+	if err := readSieveGreeting(reader); err != nil {
+		return nil, nil, err
+	}
+	if _, err := fmt.Fprint(plain, "STARTTLS\r\n"); err != nil {
+		return nil, nil, fmt.Errorf("send STARTTLS: %w", err)
+	}
+	if resp, _ := reader.ReadString('\n'); !strings.HasPrefix(resp, "OK") {
+		return nil, nil, fmt.Errorf("STARTTLS failed: %s", strings.TrimSpace(resp))
+	}
+	if reader.Buffered() > 0 { // would be taken for an answer given under TLS
+		return nil, nil, fmt.Errorf("STARTTLS failed: unexpected data before the handshake")
 	}
 
-	// AUTHENTICATE PLAIN.
-	authStr := fmt.Sprintf("\x00%s\x00%s", user, password)
-	encoded := encodeBase64([]byte(authStr))
+	conn := tls.Client(plain, &tls.Config{ServerName: c.host, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}) //nolint:gosec // internal Dovecot on a private network; its certificate is for the public hostname
+	reader = bufio.NewReader(conn)
+	if err := readSieveGreeting(reader); err != nil { // sent again after the handshake
+		return nil, nil, err
+	}
+
+	encoded := encodeBase64([]byte("\x00" + user + "\x00" + password))
 	if _, err := fmt.Fprintf(conn, "AUTHENTICATE \"PLAIN\" \"%s\"\r\n", encoded); err != nil {
-		conn.Close()
 		return nil, nil, fmt.Errorf("send AUTHENTICATE: %w", err)
 	}
-
-	resp, _ := reader.ReadString('\n')
-	resp = strings.TrimSpace(resp)
-	if !strings.HasPrefix(resp, "OK") {
-		conn.Close()
-		return nil, nil, fmt.Errorf("authentication failed: %s", resp)
+	if resp, _ := reader.ReadString('\n'); !strings.HasPrefix(resp, "OK") {
+		return nil, nil, fmt.Errorf("authentication failed: %s", strings.TrimSpace(resp))
 	}
-
 	return conn, reader, nil
+}
+
+// readSieveGreeting reads the server's capabilities, which end with OK.
+func readSieveGreeting(r *bufio.Reader) error {
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return fmt.Errorf("read greeting: %w", err)
+		}
+		if strings.HasPrefix(line, "OK") {
+			return nil
+		}
+	}
 }
 
 func extractQuoted(s string) string {
