@@ -204,6 +204,7 @@ func TestPutScriptGivesTheReason(t *testing.T) {
 		"NO {27}\r\nline 1: unknown\r\ncommand x\r\n":     "line 1: unknown\ncommand x",
 		"NO (QUOTA/MAXSIZE) {8}\r\ntoo long\r\n":          "too long",
 		"NO (QUOTA/MAXSCRIPTS) \"Too many scripts.\"\r\n": "Too many scripts.",
+		"NO \"unknown command \\\"foo\\\"\"\r\n":          `unknown command "foo"`,
 	} {
 		c, _ := startSieve(t, answer)
 		err := c.PutScript("bob", "pw", "x", "keep;")

@@ -134,6 +134,7 @@ func (s *Server) handlePutSieveScript(w http.ResponseWriter, r *http.Request) {
 	if err := s.sieveClient.PutScript(user, pass, req.Name, req.Content); err != nil {
 		var refused *mail.SieveRefusedError
 		if errors.As(err, &refused) {
+			s.logger.Warn("sieve script refused", "mailbox_id", mailboxID, "reason", refused.Reason)
 			respondError(w, r, http.StatusUnprocessableEntity, "SIEVE_REFUSED", "The mail server did not accept the filter script: "+refused.Reason)
 			return
 		}

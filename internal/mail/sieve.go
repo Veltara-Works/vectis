@@ -283,6 +283,9 @@ func (c *SieveClient) DeleteScript(user, password, name string) error {
 		if resp, err = send(del); err != nil {
 			return err
 		}
+		if !strings.HasPrefix(resp, "OK") { // still there: back into use
+			_, _ = send(fmt.Sprintf("SETACTIVE \"%s\"", name))
+		}
 	}
 	if !strings.HasPrefix(resp, "OK") {
 		return fmt.Errorf("DELETESCRIPT failed: %s", resp)
@@ -351,16 +354,23 @@ func readSieveGreeting(r *bufio.Reader) error {
 	}
 }
 
+// extractQuoted returns the first quoted string in s, with \" and \\ unescaped.
 func extractQuoted(s string) string {
-	start := strings.Index(s, "\"")
-	if start < 0 {
+	_, s, ok := strings.Cut(s, "\"")
+	if !ok {
 		return ""
 	}
-	end := strings.Index(s[start+1:], "\"")
-	if end < 0 {
-		return ""
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch {
+		case s[i] == '"':
+			return b.String()
+		case s[i] == '\\' && i+1 < len(s):
+			i++
+		}
+		b.WriteByte(s[i])
 	}
-	return s[start+1 : start+1+end]
+	return ""
 }
 
 func encodeBase64(data []byte) string {

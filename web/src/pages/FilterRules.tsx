@@ -1,4 +1,4 @@
-import { useState, useEffect, FormEvent } from 'react'
+import { useState, useEffect, useRef, FormEvent } from 'react'
 import { api } from '../api/client.ts'
 import { extractError } from '../lib/errors.ts'
 import DomainSelect from '../components/DomainSelect.tsx'
@@ -43,39 +43,54 @@ export default function FilterRulesPage() {
 
   const inUse = scripts.find(s => s.active)
 
+  // Answers can arrive after another mailbox was chosen; they must not end up there.
+  const shown = useRef('')
+  shown.current = selectedMailbox
+  const refresh = async (id: string) => {
+    const s = await api.listSieveScripts(id)
+    if (shown.current === id) setScripts(s || [])
+  }
+
   const handleSave = async (e: FormEvent) => {
     e.preventDefault()
+    const id = selectedMailbox
     setError(''); setSuccess('')
     try {
-      await api.putSieveScript(selectedMailbox, form.name, form.content, form.active)
+      await api.putSieveScript(id, form.name, form.content, form.active)
+      if (shown.current !== id) return
       setSuccess(`Script "${form.name}" saved`)
       setShowAdd(false)
       setEditingScript(null)
-      api.listSieveScripts(selectedMailbox).then(s => setScripts(s || []))
     } catch (err: unknown) {
-      setError(extractError(err, 'Failed to save script'))
+      if (shown.current === id) setError(extractError(err, 'Failed to save script'))
     }
+    refresh(id).catch(() => {}) // after an error too: it may be saved, but not activated
   }
 
   const handleEdit = async (name: string) => {
+    const id = selectedMailbox
+    setError(''); setSuccess('')
     try {
-      const script = await api.getSieveScript(selectedMailbox, name)
+      const script = await api.getSieveScript(id, name)
+      if (shown.current !== id) return
       setEditingScript(script)
       setForm({ name: script.name, content: script.content, active: true })
       setShowAdd(true)
     } catch (err: unknown) {
-      setError(extractError(err, 'Failed to load script'))
+      if (shown.current === id) setError(extractError(err, 'Failed to load script'))
     }
   }
 
   const handleDelete = async (name: string) => {
-    if (!confirm(`Delete filter script "${name}"?`)) return
+    const id = selectedMailbox
+    const note = inUse?.name === name ? ' It is in use: the mailbox will have no filter rules.' : ''
+    if (!confirm(`Delete filter script "${name}"?${note}`)) return
     setError(''); setSuccess('')
     try {
-      await api.deleteSieveScript(selectedMailbox, name)
-      api.listSieveScripts(selectedMailbox).then(s => setScripts(s || []))
+      await api.deleteSieveScript(id, name)
+      await refresh(id)
     } catch (err: unknown) {
-      setError(extractError(err, 'Failed to delete script'))
+      if (shown.current === id) setError(extractError(err, 'Failed to delete script'))
     }
   }
 

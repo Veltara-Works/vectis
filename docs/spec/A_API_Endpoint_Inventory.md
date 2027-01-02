@@ -169,8 +169,8 @@ Spam-list field-level extensions to `PATCH /domains/{domainID}` (`spam_threshold
 | DELETE | /api/v1/mailboxes/{mailboxID} | Delete mailbox with its mail, filter rules, and webmail contacts and settings (`X-Confirm-Delete: true`). `warning` in the answer if the webmail can't be reached: its part is then deleted as soon as it can | session |
 | GET | /api/v1/mailboxes/{mailboxID}/sieve | List Sieve scripts for mailbox | session |
 | GET | /api/v1/mailboxes/{mailboxID}/sieve/{scriptName} | Get one Sieve script | session |
-| PUT | /api/v1/mailboxes/{mailboxID}/sieve | Upsert Sieve script | session |
-| DELETE | /api/v1/mailboxes/{mailboxID}/sieve/{scriptName} | Delete Sieve script | session |
+| PUT | /api/v1/mailboxes/{mailboxID}/sieve | Upsert Sieve script; `active: true` also puts it into use, in place of the script used so far. 422 `SIEVE_REFUSED` with the reason if Dovecot does not accept it; 500 if it was saved but could not be activated | session |
+| DELETE | /api/v1/mailboxes/{mailboxID}/sieve/{scriptName} | Delete Sieve script; one that is in use is deactivated first | session |
 | POST | /api/v1/mailboxes/{mailboxID}/impersonate | Begin admin impersonation of mailbox | admin+ |
 | DELETE | /api/v1/mailboxes/{mailboxID}/impersonate | End impersonation | admin+ |
 

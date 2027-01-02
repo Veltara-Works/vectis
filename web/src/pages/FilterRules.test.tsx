@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import FilterRulesPage from './FilterRules'
 
-vi.mock('../api/client', () => ({ api: { listDomains: vi.fn(), listMailboxes: vi.fn(), listSieveScripts: vi.fn() } }))
+vi.mock('../api/client', () => ({ api: { listDomains: vi.fn(), listMailboxes: vi.fn(), listSieveScripts: vi.fn(), getSieveScript: vi.fn() } }))
 
 import { api } from '../api/client'
 const mockApi = vi.mocked(api)
@@ -36,6 +36,18 @@ describe('FilterRules', () => {
     expect(screen.getByText(/This one will replace "roundcube"/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('checkbox'))
     expect(screen.queryByText(/This one will replace/)).not.toBeInTheDocument()
+  })
+
+  it('does not open a script of the mailbox chosen before', async () => {
+    mockApi.listMailboxes.mockResolvedValue([{ id: 'm1', domain_id: 'd1', local_part: 'eve' }, { id: 'm2', domain_id: 'd1', local_part: 'bob' }] as never)
+    mockApi.listSieveScripts.mockResolvedValue([{ name: 'mine', active: true }])
+    let answer!: (s: { name: string; content: string }) => void
+    mockApi.getSieveScript.mockReturnValue(new Promise(r => { answer = r }))
+    await choose()
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    await userEvent.selectOptions(screen.getByRole('option', { name: 'bob@example.com' }).closest('select')!, 'm2')
+    await act(async () => answer({ name: 'mine', content: 'keep;' }))
+    expect(screen.queryByText('Edit Script')).not.toBeInTheDocument()
   })
 
   it('says when there are none', async () => {
