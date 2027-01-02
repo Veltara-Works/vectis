@@ -197,10 +197,34 @@ func (c *SieveClient) PutScript(user, password, name, content string) error {
 
 	resp, _ := reader.ReadString('\n')
 	resp = strings.TrimSpace(resp)
+	if strings.HasPrefix(resp, "NO") {
+		return &SieveRefusedError{Reason: sieveRefusal(reader, resp)}
+	}
 	if !strings.HasPrefix(resp, "OK") {
 		return fmt.Errorf("PUTSCRIPT failed: %s", resp)
 	}
 	return nil
+}
+
+// SieveRefusedError is Dovecot's answer to a script it does not accept, e.g. one with a mistake in it.
+type SieveRefusedError struct{ Reason string }
+
+func (e *SieveRefusedError) Error() string { return "PUTSCRIPT refused: " + e.Reason }
+
+// sieveRefusal returns the text of a NO answer, which is quoted or, over several lines, a literal.
+func sieveRefusal(r *bufio.Reader, resp string) string {
+	if i := strings.LastIndex(resp, "{"); i >= 0 {
+		if n, ok := parseSieveLiteral(resp[i:]); ok && n <= maxSieveScriptSize {
+			buf := make([]byte, n)
+			if _, err := io.ReadFull(r, buf); err == nil {
+				return strings.TrimSpace(strings.ReplaceAll(string(buf), "\r\n", "\n"))
+			}
+		}
+	}
+	if s := extractQuoted(resp); s != "" {
+		return s
+	}
+	return strings.TrimSpace(strings.TrimPrefix(resp, "NO"))
 }
 
 // SetActive activates a named script (deactivates any previously active script).
@@ -237,12 +261,29 @@ func (c *SieveClient) DeleteScript(user, password, name string) error {
 	}
 	defer conn.Close()
 
-	if _, err := fmt.Fprintf(conn, "DELETESCRIPT \"%s\"\r\n", name); err != nil {
-		return fmt.Errorf("send DELETESCRIPT: %w", err)
+	send := func(command string) (string, error) {
+		if _, err := fmt.Fprintf(conn, "%s\r\n", command); err != nil {
+			return "", fmt.Errorf("send %s: %w", command, err)
+		}
+		resp, _ := reader.ReadString('\n')
+		return strings.TrimSpace(resp), nil
 	}
-
-	resp, _ := reader.ReadString('\n')
-	resp = strings.TrimSpace(resp)
+	del := fmt.Sprintf("DELETESCRIPT \"%s\"", name)
+	resp, err := send(del)
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(resp, "NO (ACTIVE)") { // a script in use can't be deleted: stop using it first
+		if resp, err = send(`SETACTIVE ""`); err != nil {
+			return err
+		}
+		if !strings.HasPrefix(resp, "OK") {
+			return fmt.Errorf("SETACTIVE failed: %s", resp)
+		}
+		if resp, err = send(del); err != nil {
+			return err
+		}
+	}
 	if !strings.HasPrefix(resp, "OK") {
 		return fmt.Errorf("DELETESCRIPT failed: %s", resp)
 	}

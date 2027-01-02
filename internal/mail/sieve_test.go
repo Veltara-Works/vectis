@@ -3,6 +3,7 @@ package mail
 import (
 	"bufio"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -156,5 +157,77 @@ func TestSieveClientSignsInAfterSTARTTLS(t *testing.T) {
 				t.Errorf("got %v, %v", scripts, err)
 			}
 		})
+	}
+}
+
+// startSieve is a ManageSieve server for one session: it answers each command after the sign-in in turn.
+func startSieve(t *testing.T, answers ...string) (*SieveClient, <-chan []string) {
+	t.Helper()
+	certs := httptest.NewUnstartedServer(nil)
+	certs.StartTLS()
+	t.Cleanup(certs.Close)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	got := make(chan []string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		fmt.Fprint(conn, "OK\r\n")
+		_, _ = bufio.NewReader(conn).ReadString('\n')
+		fmt.Fprint(conn, "OK\r\n")
+		s := tls.Server(conn, &tls.Config{Certificates: certs.TLS.Certificates})
+		r := bufio.NewReader(s)
+		fmt.Fprint(s, "OK\r\n")
+		_, _ = r.ReadString('\n')
+		fmt.Fprint(s, "OK\r\n")
+		var commands []string
+		for _, a := range answers {
+			l, _ := r.ReadString('\n')
+			commands = append(commands, strings.TrimSpace(l))
+			fmt.Fprint(s, a)
+		}
+		got <- commands
+		_, _ = io.Copy(io.Discard, r)
+	}()
+	host, port, _ := net.SplitHostPort(ln.Addr().String())
+	return NewSieveClient(host, port, slog.New(slog.DiscardHandler)), got
+}
+
+func TestPutScriptGivesTheReason(t *testing.T) {
+	for answer, want := range map[string]string{
+		"NO {27}\r\nline 1: unknown\r\ncommand x\r\n":     "line 1: unknown\ncommand x",
+		"NO (QUOTA/MAXSIZE) {8}\r\ntoo long\r\n":          "too long",
+		"NO (QUOTA/MAXSCRIPTS) \"Too many scripts.\"\r\n": "Too many scripts.",
+	} {
+		c, _ := startSieve(t, answer)
+		err := c.PutScript("bob", "pw", "x", "keep;")
+		var refused *SieveRefusedError
+		if !errors.As(err, &refused) || refused.Reason != want {
+			t.Errorf("%q: got %v, want %q", answer, err, want)
+		}
+	}
+}
+
+func TestDeleteScriptInUse(t *testing.T) {
+	c, got := startSieve(t, "NO (ACTIVE) \"You may not delete an active script.\"\r\n", "OK\r\n", "OK\r\n")
+	if err := c.DeleteScript("bob", "pw", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if cmds := strings.Join(<-got, "|"); cmds != `DELETESCRIPT "x"|SETACTIVE ""|DELETESCRIPT "x"` {
+		t.Errorf("commands: %s", cmds)
+	}
+	// Any other refusal leaves the script in use alone.
+	c, got = startSieve(t, "NO (NONEXISTENT) \"Script does not exist.\"\r\n")
+	if err := c.DeleteScript("bob", "pw", "x"); err == nil {
+		t.Error("no error for a script that does not exist")
+	}
+	if cmds := <-got; len(cmds) != 1 {
+		t.Errorf("commands: %v", cmds)
 	}
 }

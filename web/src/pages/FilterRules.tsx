@@ -13,6 +13,7 @@ export default function FilterRulesPage() {
   const [mailboxes, setMailboxes] = useState<Mailbox[]>([])
   const [selectedMailbox, setSelectedMailbox] = useState('')
   const [scripts, setScripts] = useState<SieveScript[]>([])
+  const [loaded, setLoaded] = useState(false)
   const [editingScript, setEditingScript] = useState<{ name: string; content: string } | null>(null)
   const [showAdd, setShowAdd] = useState(false)
   const [form, setForm] = useState({ name: 'default', content: '', active: true })
@@ -28,15 +29,19 @@ export default function FilterRulesPage() {
   }, [selectedDomain])
 
   useEffect(() => {
-    if (selectedMailbox) {
-      api.listSieveScripts(selectedMailbox)
-        .then(s => setScripts(s || []))
-        .catch(() => setScripts([]))
-    }
+    setScripts([]); setLoaded(false); setShowAdd(false); setError(''); setSuccess('')
+    if (!selectedMailbox) return
+    let current = true
+    api.listSieveScripts(selectedMailbox)
+      .then(s => { if (current) { setScripts(s || []); setLoaded(true) } })
+      .catch((err: unknown) => { if (current) setError(extractError(err, 'Failed to load the filter scripts')) })
+    return () => { current = false }
   }, [selectedMailbox])
 
   const domainName = domains.find(d => d.id === selectedDomain)?.name || ''
   const mailbox = mailboxes.find(m => m.id === selectedMailbox)
+
+  const inUse = scripts.find(s => s.active)
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault()
@@ -65,6 +70,7 @@ export default function FilterRulesPage() {
 
   const handleDelete = async (name: string) => {
     if (!confirm(`Delete filter script "${name}"?`)) return
+    setError(''); setSuccess('')
     try {
       await api.deleteSieveScript(selectedMailbox, name)
       api.listSieveScripts(selectedMailbox).then(s => setScripts(s || []))
@@ -104,7 +110,7 @@ export default function FilterRulesPage() {
             </button>
           </div>
 
-          {scripts.length === 0 && !showAdd && <p className="muted">No filter scripts configured.</p>}
+          {loaded && scripts.length === 0 && !showAdd && <p className="muted">No filter scripts configured.</p>}
 
           {scripts.map(s => (
             <div key={s.name} className="card" style={{ marginBottom: '0.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -138,6 +144,9 @@ export default function FilterRulesPage() {
                   <input type="checkbox" checked={form.active} onChange={e => setForm({ ...form, active: e.target.checked })} />
                   {' '}Activate this script
                 </label>
+                {form.active && inUse && inUse.name !== form.name && (
+                  <p className="muted">A mailbox uses one script at a time. This one will replace "{inUse.name}".</p>
+                )}
               </div>
               <div style={{ display: 'flex', gap: '0.5rem' }}>
                 <button type="submit" className="btn">Save</button>
