@@ -215,7 +215,7 @@ the upstream copyleft program's source.
 |---|---|---|---|
 | `alpine:3.25` | MIT (Alpine), **GPL-2.0-only** (BusyBox), MIT (musl libc) | Runtime base for most Vectis images | We redistribute derived images; BusyBox/musl sources are provided by Alpine upstream. |
 | `nginx:alpine` | BSD-2-Clause | Static asset server (admin UI) | |
-| `roundcube/roundcubemail:1.7.6-apache` | **GPL-3.0-or-later** | Webmail | Used unmodified; only skin/config supplied. Roundcube's plugin/skin exception explicitly excludes such add-ons from copyleft. |
+| `roundcube/roundcubemail:1.7.7-apache` | **GPL-3.0-or-later** | Webmail | Used unmodified; only skin/config supplied. Roundcube's plugin/skin exception explicitly excludes such add-ons from copyleft. |
 | `traefik:v3.3` | MIT | Reverse proxy / TLS | |
 | `postgres:17-alpine` | PostgreSQL License (permissive, BSD-style) | Database | |
 | `valkey/valkey:8-alpine` | BSD-3-Clause | Cache / key-value store | |
