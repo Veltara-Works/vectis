@@ -108,10 +108,10 @@ Provider fields:
 Supply **either** `idp_metadata_url` **or** `idp_metadata_xml`, not both. The
 provider key (`okta` here) becomes the trailing segment in the per-provider URLs.
 
-Apply the change:
+Check the file, then restart the API (`vectis config apply` doesn't do that):
 
 ```sh
-vectis config apply
+sudo vectis config validate && sudo docker restart vectis-api
 ```
 
 The API picks up SAML at startup; the login page will show the provider button

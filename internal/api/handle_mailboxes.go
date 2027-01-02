@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -210,6 +211,11 @@ func (s *Server) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to hash password")
 		return
 	}
+	if req.ExistingMail == existingMailDelete {
+		// Once mail is deleted, the mailbox is also created, even if the caller hangs up.
+		slowAnswer(w)
+		r = r.WithContext(context.WithoutCancel(r.Context()))
+	}
 	if !s.oldMailDecided(w, r, domain, req.LocalPart, req.ExistingMail) {
 		return
 	}
@@ -383,13 +389,17 @@ func (s *Server) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The mailbox is gone, so the rest is finished even if the caller hangs up.
+	slowAnswer(w)
+	ctx := context.WithoutCancel(r.Context())
+
 	// Purge the on-disk Maildir so a delete is a complete erasure (P5-H1).
 	// The DB row is gone, but mail content + sieve under
 	// /var/vectis/mail/{domain}/{local_part} would otherwise survive.
 	maildirPurged := false
 	var contacts webmail.Removal
 	webmailNote := ""
-	if domain, derr := s.domains.GetByID(r.Context(), mb.DomainID); derr == nil && domain != nil {
+	if domain, derr := s.domains.GetByID(ctx, mb.DomainID); derr == nil && domain != nil {
 		// A row from before validLocalPart can still hold an unsafe name. Its
 		// path may be someone else's mail, so leave the disk alone.
 		if _, safe := maildir.UserDir(mailRoot, domain.Name, mb.LocalPart); !safe {
@@ -401,7 +411,7 @@ func (s *Server) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
 		}
 		// The next mailbox with this address must not get the contacts either.
 		var werr error
-		if contacts, werr = s.webmail.Remove(r.Context(), mb.LocalPart+"@"+domain.Name); werr != nil {
+		if contacts, werr = s.webmail.Remove(ctx, mb.LocalPart+"@"+domain.Name); werr != nil {
 			s.logger.Error("webmail data not deleted after mailbox delete", "mailbox_id", mailboxID, "error", werr)
 			webmailNote = "The webmail contacts and settings of this mailbox are still there. If the address is used again, Vectis asks what to do with them."
 		} else if contacts.Cause != nil {
@@ -411,9 +421,9 @@ func (s *Server) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
 		s.logger.Warn("maildir purge skipped: domain lookup failed", "domain_id", mb.DomainID, "error", derr)
 	}
 
-	adminID := getAdminID(r.Context())
+	adminID := getAdminID(ctx)
 	ip := clientIP(r)
-	s.audit.Log(r.Context(), &adminID, "mailbox.delete", "mailbox", &mailboxID,
+	s.audit.Log(ctx, &adminID, "mailbox.delete", "mailbox", &mailboxID,
 		map[string]any{"maildir_purged": maildirPurged, "webmail_removed": contacts.Found, "webmail_pending": contacts.Later}, &ip)
 
 	msg := map[string]string{"message": "Mailbox deleted"}

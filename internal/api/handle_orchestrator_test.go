@@ -55,3 +55,30 @@ func TestOrchestratorRollback(t *testing.T) {
 		})
 	}
 }
+
+func TestOrchestratorApplyAnswers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer int
+		body   string
+		status int
+		want   string
+	}{
+		"started":         {http.StatusAccepted, `{"state":"validating","data":{"job_id":"j1"}}`, http.StatusOK, `"job_id":"j1"`},
+		"nothing planned": {http.StatusBadRequest, `{"error":{"code":"NO_PLAN","message":"internal hint"}}`, http.StatusConflict, `"NO_PLAN","message":"There is nothing to install`},
+		"trouble":         {http.StatusInternalServerError, `{"error":{"code":"X","message":"secret path"}}`, http.StatusBadGateway, `"Failed to apply update"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			orch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.answer)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer orch.Close()
+			s := &Server{orchClient: orchestrator.NewClient(orch.URL, "tok"), logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			rec := httptest.NewRecorder()
+			s.handleOrchestratorApply(rec, httptest.NewRequest(http.MethodPost, "/api/v1/orchestrator/apply", nil))
+			if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.want) {
+				t.Errorf("got %d %s, want %d with %s", rec.Code, rec.Body, tc.status, tc.want)
+			}
+		})
+	}
+}

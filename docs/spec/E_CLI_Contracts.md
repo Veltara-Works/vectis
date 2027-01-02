@@ -303,8 +303,8 @@ Update plan generated:
 
 | Property | Value |
 |----------|-------|
-| **Input** | Requires a prior plan (or `--force` to plan + apply in one step) |
-| **Output** | Step-by-step progress |
+| **Input** | The stored plan. Without one, or with `--force`, the command makes a new plan, shows it and applies it |
+| **Output** | Step-by-step progress. If there is nothing to update: `No updates available.`, with `--json` `{ "status": "no_updates" }`, exit code 0 |
 | **Side effects** | Full update cycle per orchestrator state machine |
 | **Exit code 0** | Update successful |
 | **Exit code 1** | Update failed, automatic rollback succeeded (previous state restored) |
@@ -368,11 +368,11 @@ Applying update plan...
 
 | Property | Value |
 |----------|-------|
-| **Input** | None (checks registry for new orchestrator + API images) |
+| **Input** | Optional: `--force` (also while the orchestrator is busy, e.g. because an update hangs) |
 | **Output** | Progress; restart notice |
-| **Side effects** | Replaces orchestrator and API containers (bypasses orchestrator state machine) |
+| **Side effects** | Refreshes the `vectis` program on the host, and recreates the orchestrator and API containers at their pinned tags (bypasses orchestrator state machine) |
 | **Exit code 0** | Self-update successful |
-| **Exit code 1** | Self-update failed, reverted to previous images |
+| **Exit code 1** | Self-update failed, reverted to previous images; or refused, nothing restarted, because an update, a rollback or `vectis config apply` is running |
 
 ---
 

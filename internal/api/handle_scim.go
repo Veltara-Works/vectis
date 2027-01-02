@@ -159,14 +159,7 @@ func (s *Server) handleSCIMCreateUser(w http.ResponseWriter, r *http.Request) {
 		scim.WriteError(w, http.StatusConflict, "uniqueness", "A user with userName "+req.UserName+" already exists")
 		return
 	}
-	alias, lerr := s.aliases.TakingMailOf(r.Context(), domain, localPart)
-	if lerr != nil {
-		s.logger.Error("scim: alias lookup failed", "error", lerr)
-		scim.WriteError(w, http.StatusInternalServerError, "", "Internal error")
-		return
-	}
-	if alias != nil {
-		scim.WriteError(w, http.StatusConflict, "uniqueness", mailboxWithoutMailMsg(localPart+"@"+domain.Name))
+	if !s.scimMailboxGetsItsMail(w, r, domain, localPart) {
 		return
 	}
 	// The identity provider can't be asked, and the new user may be somebody else.
@@ -286,6 +279,37 @@ func (s *Server) handleSCIMGetUser(w http.ResponseWriter, r *http.Request) {
 	writeSCIMJSON(w, http.StatusOK, user)
 }
 
+// scimMailboxGetsItsMail is mailboxGetsItsMail with SCIM errors. On false, the answer
+// has been written.
+func (s *Server) scimMailboxGetsItsMail(w http.ResponseWriter, r *http.Request, domain *repository.Domain, localPart string) bool {
+	alias, err := s.aliases.TakingMailOf(r.Context(), domain, localPart)
+	if err != nil {
+		s.logger.Error("scim: alias lookup failed", "error", err)
+		scim.WriteError(w, http.StatusInternalServerError, "", "Internal error")
+		return false
+	}
+	if alias != nil {
+		scim.WriteError(w, http.StatusConflict, "uniqueness", mailboxWithoutMailMsg(localPart+"@"+domain.Name))
+		return false
+	}
+	return true
+}
+
+// scimMaySwitchOn checks a mailbox that is about to be switched on again: an alias can
+// have taken its address meanwhile. On false, the answer has been written.
+func (s *Server) scimMaySwitchOn(w http.ResponseWriter, r *http.Request, m *repository.Mailbox) bool {
+	if m.Active {
+		return true
+	}
+	domain, err := s.domains.GetByID(r.Context(), m.DomainID)
+	if err != nil || domain == nil {
+		s.logger.Error("scim: get domain failed", "error", err)
+		scim.WriteError(w, http.StatusInternalServerError, "", "Internal error")
+		return false
+	}
+	return s.scimMailboxGetsItsMail(w, r, domain, m.LocalPart)
+}
+
 func (s *Server) handleSCIMReplaceUser(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var req scimUserRequest
@@ -318,6 +342,9 @@ func (s *Server) handleSCIMReplaceUser(w http.ResponseWriter, r *http.Request) {
 	active := true
 	if req.Active != nil {
 		active = *req.Active
+	}
+	if active && !s.scimMaySwitchOn(w, r, m) {
+		return
 	}
 	updated, err := s.mailboxes.Update(r.Context(), id, repository.MailboxUpdate{
 		DisplayName: displayNameFromReq(req),
@@ -359,6 +386,9 @@ func (s *Server) handleSCIMPatchUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if found {
+		if active != nil && *active && !s.scimMaySwitchOn(w, r, m) {
+			return
+		}
 		updated, uerr := s.mailboxes.Update(r.Context(), id, repository.MailboxUpdate{Active: active})
 		if uerr != nil {
 			s.logger.Error("scim: update mailbox failed", "error", uerr)

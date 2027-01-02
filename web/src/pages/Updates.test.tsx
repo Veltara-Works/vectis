@@ -9,6 +9,8 @@ vi.mock('../api/client', async () => ({
   api: {
     orchestratorStatus: vi.fn(),
     orchestratorHistory: vi.fn(),
+    orchestratorPlan: vi.fn(),
+    orchestratorApply: vi.fn(),
     orchestratorRollback: vi.fn(),
     updateStatus: vi.fn(),
     updateCheckSettings: vi.fn(),
@@ -74,6 +76,39 @@ describe('Updates page release-check switches', () => {
 
     await screen.findByText('Release Check')
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+  })
+})
+
+describe('Updates page apply', () => {
+  const plan = { id: 'p1', created_at: '', config_hash: '', changes: [], migrations_up: 0 }
+
+  beforeEach(() => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    mockApi.updateStatus.mockResolvedValue(status())
+  })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('offers nothing to apply when the plan has no changes', async () => {
+    mockApi.orchestratorPlan.mockResolvedValue(plan)
+    render(<UpdatesPage />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Plan Update' }))
+    expect(await screen.findByText(/no changes needed, all services are up to date/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Apply Update' })).toBeDisabled()
+  })
+
+  it('can apply a plan that only changes the database', async () => {
+    mockApi.orchestratorPlan.mockResolvedValue({ ...plan, migrations_up: 1 })
+    render(<UpdatesPage />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Plan Update' }))
+    expect(await screen.findByText(/Plan generated successfully/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Apply Update' })).toBeEnabled()
+  })
+
+  it('says so when there is no plan', async () => {
+    mockApi.orchestratorApply.mockRejectedValue(new ApiError('NO_PLAN', 'There is nothing to install', 409))
+    render(<UpdatesPage />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Apply Update' }))
+    expect(await screen.findByText('There is nothing to install')).toBeInTheDocument()
   })
 })
 

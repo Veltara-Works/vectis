@@ -269,7 +269,15 @@ type AlertWebhookConfig struct {
 
 // AuditConfig controls audit log retention and pruning.
 type AuditConfig struct {
-	RetentionDays int `yaml:"retention_days"` // entries older than this are pruned; default 90, 0 = no pruning
+	RetentionDays *int `yaml:"retention_days,omitempty"` // entries older than this are pruned; unset = 90, 0 = no pruning
+}
+
+// Days returns how long audit entries are kept; 0 = forever.
+func (a AuditConfig) Days() int {
+	if a.RetentionDays == nil {
+		return 90
+	}
+	return max(*a.RetentionDays, 0)
 }
 
 // RetentionConfig controls the data-retention sweeper, which purges PII-bearing

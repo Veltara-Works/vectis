@@ -22,6 +22,12 @@ func newDownload(w http.ResponseWriter) *download {
 	return d
 }
 
+// slowAnswer gives a request that deletes a lot of mail the time for that: after the
+// server's WriteTimeout the caller would get no answer, although all is done.
+func slowAnswer(w http.ResponseWriter) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(15 * time.Minute))
+}
+
 func (d *download) extend() {
 	// Not possible in tests without a real connection, where there is no deadline either.
 	_ = d.rc.SetWriteDeadline(time.Now().Add(downloadIdle))

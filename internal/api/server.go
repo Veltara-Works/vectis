@@ -584,8 +584,8 @@ func (s *Server) StopSessionCleaner() {
 // StartAuditPruner initialises and starts the background audit log pruner.
 func (s *Server) StartAuditPruner() {
 	cfg := audit.DefaultPrunerConfig()
-	if s.cfg != nil && s.cfg.Audit.RetentionDays > 0 {
-		cfg.RetentionDays = s.cfg.Audit.RetentionDays
+	if s.cfg != nil {
+		cfg.RetentionDays = s.cfg.Audit.Days()
 	}
 
 	s.auditPruner = audit.NewPruner(

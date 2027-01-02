@@ -138,8 +138,8 @@ func runDSARExport(cmd *cobra.Command, args []string) error {
 		out, _ := json.MarshalIndent(map[string]any{"output": dsarOutput, "summary": sum}, "", "  ")
 		fmt.Fprintln(cmd.OutOrStdout(), string(out))
 	} else {
-		fmt.Fprintf(cmd.OutOrStdout(), "Exported %s: %d messages, %d mail files, %d aliases → %s\n",
-			dsarSubject, sum.Messages, sum.MailFiles, sum.Aliases, dsarOutput)
+		fmt.Fprintf(cmd.OutOrStdout(), "Exported %s: %d messages, %d mail files, %d aliases, %d mail filters → %s\n",
+			dsarSubject, sum.Messages, sum.MailFiles, sum.Aliases, sum.Filters, dsarOutput)
 		if sum.Webmail {
 			fmt.Fprintln(cmd.OutOrStdout(), "The webmail contacts and settings are in webmail.json.")
 		}

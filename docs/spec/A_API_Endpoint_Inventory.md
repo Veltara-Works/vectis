@@ -372,7 +372,7 @@ Behaviour at the gate:
 | Method | Endpoint | Purpose | Auth |
 |--------|----------|---------|------|
 | POST | /api/v1/orchestrator/plan | Generate update plan (read-only) | super |
-| POST | /api/v1/orchestrator/apply | Execute the stored plan | super |
+| POST | /api/v1/orchestrator/apply | Execute the stored plan. 409 `NO_PLAN` if there is none, or if it has no changes | super |
 | POST | /api/v1/orchestrator/rollback | Start rolling back the last update; the status endpoint shows the result. 409 `DATABASE_RESTORE` if the update changed the structure of the database, so that the database has to go back too: the message says to when and what gets lost, and `{"restore_database": true}` agrees to it. 409 `ROLLBACK_NOT_POSSIBLE` if there is no update to roll back, or while another operation runs | super |
 | GET | /api/v1/orchestrator/status | Current orchestrator state machine state | super |
 | GET | /api/v1/orchestrator/history | Past Apply / Rollback operations | super |
@@ -474,7 +474,7 @@ Non-`/api/`, non-`/assets/` routes that don't match a file fall back to `index.h
 
 | Method | Path | Description | Auth |
 |--------|------|-------------|------|
-| GET | /api/v1/dsar/export?subject= | Zip with the subject's mail from all folders, `account.json`, and `webmail.json` if there are webmail contacts or settings (above 16 MB they are left out, with a note in `account.json`). 503 `WEBMAIL_UNAVAILABLE`, and no zip, if the webmail doesn't answer. May take longer than 30 seconds; if it fails on the way, the connection is cut | super_admin |
+| GET | /api/v1/dsar/export?subject= | Zip with the subject's mail from all folders, mail filter rules (`filters/`), `account.json`, and `webmail.json` if there are webmail contacts or settings (above 16 MB they are left out, with a note in `account.json`). 503 `WEBMAIL_UNAVAILABLE`, and no zip, if the webmail doesn't answer. May take longer than 30 seconds; if it fails on the way, the connection is cut | super_admin |
 | POST | /api/v1/dsar/erase | Erase the subject's mailbox, mail, webmail contacts and settings, message metadata and aliases (`{ subject, confirm: true }`). `webmail_pending: true` in the answer: the webmail can't be reached, and its part is deleted as soon as it can | super_admin |
 | GET | /api/v1/dsar/erasures | List recorded erasures | super_admin |
 

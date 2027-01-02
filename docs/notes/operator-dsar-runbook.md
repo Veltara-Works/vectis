@@ -62,9 +62,9 @@ curl -fsS -H "X-API-Key: $ADMIN_KEY" \
     -o subject.zip
 ```
 
-The zip doesn't contain the subject's mail filter rules. If the request covers
-them, add the user's `sieve` folder by hand: the archive from the manual Step 2
-has it.
+The subject's mail filter rules are in `filters/` (Sieve scripts, plain text);
+`mail_filters.active` in `account.json` names the one in use. It is empty if none is
+in use, or if the mailbox was set up by hand to use a file outside its own rules.
 
 Engagement tracking events are **excluded by design** — the IP/user-agent
 rows in `email_events` are the *recipients'* personal data, not the

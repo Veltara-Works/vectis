@@ -1,8 +1,11 @@
 package orchestrator
 
 import (
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -57,5 +60,20 @@ func TestAuthMiddleware_MatchingTokenPasses(t *testing.T) {
 	h.ServeHTTP(rr, r)
 	if !passed || rr.Code != http.StatusOK {
 		t.Fatalf("matching token rejected: passed=%v code=%d", passed, rr.Code)
+	}
+}
+
+// A plan without changes counts as none, so that vectis update apply looks for an update again.
+func TestApplyWithoutChanges(t *testing.T) {
+	for name, plan := range map[string]*Plan{"no plan": nil, "empty plan": {}} {
+		s := &Server{token: "tok", logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			orch: &Orchestrator{sm: &StateMachine{state: StateIdle}, plan: plan}}
+		r := httptest.NewRequest(http.MethodPost, "/internal/apply", nil)
+		r.Header.Set("Authorization", "Bearer tok")
+		w := httptest.NewRecorder()
+		s.buildRouter().ServeHTTP(w, r)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "NO_PLAN") {
+			t.Errorf("%s: got %d %s", name, w.Code, w.Body)
+		}
 	}
 }

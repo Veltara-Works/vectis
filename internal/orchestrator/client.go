@@ -166,7 +166,8 @@ func (c *Client) Plan(ctx context.Context) (*Plan, error) {
 // the work in the background. The caller should poll /internal/status to
 // observe completion.
 //
-// If force is true, the orchestrator will plan and apply in one step.
+// Without a plan, or with an empty one, the error is an APIError with CodeNoPlan. The
+// orchestrator doesn't do anything with force yet: it applies the plan it has.
 func (c *Client) Apply(ctx context.Context, force bool) (*ApplyResult, error) {
 	path := "/internal/apply"
 	if force {

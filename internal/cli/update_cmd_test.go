@@ -166,3 +166,63 @@ func TestWaitForRollback(t *testing.T) {
 		})
 	}
 }
+
+// startApply uses the plan that is there, and makes one if there is none.
+func TestStartApply(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		force, planned bool
+		update         bool // there is something to update
+		wantCalls      string
+		wantStarted    bool
+	}{
+		{"with a plan", false, true, true, "apply", true},
+		{"without a plan", false, false, true, "apply plan apply", true},
+		{"without a plan, nothing to update", false, false, false, "apply plan", false},
+		{"force", true, true, true, "plan apply", true},
+	} {
+		var calls []string
+		planned := tc.planned
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls = append(calls, strings.TrimPrefix(r.URL.Path, "/internal/"))
+			switch {
+			case r.URL.Path == "/internal/plan":
+				planned = tc.update
+				changes := "[]"
+				if tc.update {
+					changes = `[{"service":"api","type":"update"}]`
+				}
+				_, _ = w.Write([]byte(`{"state":"idle","data":{"plan":{"changes":` + changes + `}}}`))
+			case !planned:
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"code":"NO_PLAN","message":"No plan available"}}`))
+			default:
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = w.Write([]byte(`{"state":"validating","data":{"job_id":"j1"}}`))
+			}
+		}))
+		shown := 0
+		result, err := startApply(context.Background(), orchestrator.NewClient(ts.URL, "tok"), tc.force, func(*orchestrator.Plan) { shown++ })
+		ts.Close()
+		if err != nil || (result != nil) != tc.wantStarted || strings.Join(calls, " ") != tc.wantCalls || shown != strings.Count(tc.wantCalls, "plan") {
+			t.Errorf("%s: calls %q, shown %d, result %+v, error %v", tc.name, calls, shown, result, err)
+		}
+	}
+}
+
+func TestBusyReason(t *testing.T) {
+	now := time.Now()
+	soon, past := now.Add(20*time.Second), now.Add(-time.Second)
+	for _, tc := range []struct {
+		state string
+		until *time.Time
+		busy  bool
+	}{
+		{"idle", nil, false}, {"failed", nil, false}, {"completed", nil, false}, {"completed", &past, false}, {"", nil, false},
+		{"completed", &soon, true}, {"planning", nil, true}, {"validating", nil, true}, {"applying", nil, true}, {"rolling_back", nil, true}, {"recreating", nil, true},
+	} {
+		if got := busyReason(&orchestrator.StatusResult{State: tc.state, SelfUpgradeUntil: tc.until}, now); (got != "") != tc.busy {
+			t.Errorf("%s: got %q", tc.state, got)
+		}
+	}
+}
